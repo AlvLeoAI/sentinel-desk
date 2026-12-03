@@ -33,7 +33,9 @@ def _api_post(path: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
 
 def _fmt_hbar(tinybars: int) -> str:
     val = tinybars / 100_000_000
-    return f"{val:,.2f} HBAR" if val >= 1 else f"{val:,.4f} HBAR"
+    if val == 0 or val >= 0.01:
+        return f"{val:,.2f} HBAR"
+    return f"{val:,.4f} HBAR"
 
 
 def _fmt_sauce(base_units: int) -> str:
@@ -369,56 +371,7 @@ def main() -> None:
     )
     caps[3].metric("Max Slippage Ceiling", f"{mandate['max_slippage_bps']} bps")
 
-    # Compact R1–R7 Deterministic Policy Legend
-    legend_title = "📋 Deterministic Guardrail Policy Legend (R1–R7 · Exact Integer Base Units)"
-    with st.expander(legend_title, expanded=True):
-        max_slip = mandate["max_slippage_bps"]
-        max_imp = mandate["max_price_impact_bps"]
-        legend_rows = [
-            "| Rule | Deterministic Check (Zero LLM Authority) | Live Threshold | Outcome |",
-            "| :--- | :--- | :--- | :---: |",
-            (
-                f"| **R1** | Active UTC window & revocation (`mandate={mandate_hash_short}`) "
-                "| Pinned UTC window | 🔴 `DECLINED` |"
-            ),
-            (
-                "| **R2** | Allowlisted pair/router, HTS `SAUCE` assoc, float/vault funded "
-                "| `WHBAR→SAUCE`, 1 HBAR gas | 🔴 `DECLINED` |"
-            ),
-            (
-                "| **R3** | Slippage ceiling & constant-product (`997/1000`) impact "
-                f"| `≤ {max_slip} bps` / `≤ {max_imp} bps` | 🔴 `DECLINED` |"
-            ),
-            (
-                "| **R4** | Single-trade absolute ceiling "
-                f"| `≤ {_fmt_hbar(hard_cap)}` | 🔴 `DECLINED` |"
-            ),
-            (
-                "| **R5** | Cumulative 24h spend (SQLite + HCS Mirror hydrated) "
-                f"| `≤ {_fmt_hbar(roll_cap)}` | 🔴 `DECLINED` |"
-            ),
-            (
-                "| **R6** | Anti-structuring: ≥ 3 splits past `2×` Tier-1 auto cap "
-                f"| `≥ 3 splits > {_fmt_hbar(auto_cap * 2)}` | 🔴 `DECLINED` |"
-            ),
-            (
-                f"| **R7** | Size `> {_fmt_hbar(auto_cap)}` or x402 `HIGH_VOL`/`THIN_LIQUIDITY` "
-                "| **Guardian `ScheduleCreate`** | 🟡 `REFER` |"
-            ),
-        ]
-        custody_note = (
-            f"> **Two-Key On-Chain Custody & Schedule Scope:** The Agent hot sub-account holds "
-            f"an ~`8 HBAR` operational float (enough for multiple Tier-1 swaps ≤ `5 HBAR` plus "
-            f"Hedera gas/x402 fees, while keeping Tier-2 rebalances like `10 HBAR` physically "
-            f"impossible without Vault funding). For Tier-2 `REFER` orders, the Agent submits a "
-            f"native Hedera **`ScheduleCreate`** releasing the HBAR tranche from the **Guardian "
-            f"Vault** (`{ready['guardian_account_id']}`) with the cycle/proposal hash in its "
-            "memo; once the separate Guardian key submits **`ScheduleSign`**, the Agent executes "
-            "the approved SaucerSwap swap."
-        )
-        st.markdown("\n".join(legend_rows) + "\n\n" + custody_note)
-
-    st.divider()
+    # Above-the-fold Start Here flow + Immediate Result Card
     st.subheader("🚀 Start Here — 3-Step Guided Demo Flow")
 
     # Execution mode selector (zero-spend simulation vs PIN-gated live settlement)
@@ -488,24 +441,34 @@ def main() -> None:
             mandate=mandate,
             regime=sig.get("regime"),
         )
+        impact_bps = int(dec.get("estimated_price_impact_bps") or 0)
+        impact_str = "< 1 bp" if impact_bps == 0 else f"{impact_bps} bps"
+        exp_out = int(dec.get("expected_amount_out_base_units") or 0)
         with st.container(border=True):
             st.info(
                 f"**Latest Cycle `{rec['cycle_id']}`** · {_verdict_badge(dec['verdict'])} · "
                 f"State: `{rec['state']}` · {rule_summary}{sim_tag}"
             )
             dc = st.columns(3)
+            x402_tx_line = (
+                "**Blocky402 Settlement:** `Simulated (0 HBAR)`"
+                if is_sim
+                else _tx_md("Blocky402 Tx", sig["payment_tx_id"])
+            )
             dc[0].markdown(
                 f"**Self-Hosted x402 Signal:** `{sig['regime']}`  \n"
                 f"**24h Realized Volatility:** `{sig['volatility_bps']} bps`  \n"
-                f"Paid: `{_fmt_hbar(sig['payment_amount_tinybars'])}`  \n"
-                f"{_tx_md('Blocky402 Tx', sig['payment_tx_id'])}"
+                f"**Paid:** `{_fmt_hbar(sig['payment_amount_tinybars'])}`  \n"
+                f"{x402_tx_line}"
             )
             dc[1].markdown(
                 f"**ADK Strategist Proposal:** `{prop['action']}` "
                 f"`{_fmt_hbar(prop['amount_in_base_units'])}` "
                 f"(max `{prop['max_slippage_bps']} bps`)  \n"
-                f"Min Out: `{_fmt_sauce(dec['min_amount_out_base_units'])}`  \n"
-                f"Thesis: *{prop['thesis']}*"
+                f"**Expected / Min Out:** `{_fmt_sauce(exp_out)}` / "
+                f"`{_fmt_sauce(dec['min_amount_out_base_units'])}`  \n"
+                f"**Computed Price Impact:** `{impact_str}` _(excl. 30 bps V1 LP fee)_  \n"
+                f"**Thesis:** *{prop['thesis']}*"
             )
             if rec.get("swap_result"):
                 swap = rec["swap_result"]
@@ -532,6 +495,56 @@ def main() -> None:
                 )
             else:
                 dc[2].markdown(f"**Execution Blocked:** `0 HBAR moved`  \n{rule_summary}")
+
+    # Compact R1–R7 Deterministic Policy Legend (collapsed by default so Start Here stays on screen)
+    legend_title = "📋 Deterministic Guardrail Policy Legend (R1–R7 · Exact Integer Base Units)"
+    with st.expander(legend_title, expanded=False):
+        max_slip = mandate["max_slippage_bps"]
+        max_imp = mandate["max_price_impact_bps"]
+        legend_rows = [
+            "| Rule | Deterministic Check (Zero LLM Authority) | Live Threshold | Outcome |",
+            "| :--- | :--- | :--- | :---: |",
+            (
+                f"| **R1** | Active UTC window & revocation (`mandate={mandate_hash_short}`) "
+                "| Pinned UTC window | 🔴 `DECLINED` |"
+            ),
+            (
+                "| **R2** | Allowlisted pair/router, HTS `SAUCE` assoc, float/vault funded "
+                "| `WHBAR→SAUCE`, 1 HBAR gas | 🔴 `DECLINED` |"
+            ),
+            (
+                "| **R3** | Slippage ceiling & constant-product (`997/1000`) impact "
+                f"| `≤ {max_slip} bps` / `≤ {max_imp} bps` | 🔴 `DECLINED` |"
+            ),
+            (
+                "| **R4** | Single-trade absolute ceiling "
+                f"| `≤ {_fmt_hbar(hard_cap)}` | 🔴 `DECLINED` |"
+            ),
+            (
+                "| **R5** | Cumulative 24h spend (SQLite + HCS Mirror hydrated) "
+                f"| `≤ {_fmt_hbar(roll_cap)}` | 🔴 `DECLINED` |"
+            ),
+            (
+                "| **R6** | Anti-structuring: ≥ 3 splits past `2×` Tier-1 auto cap "
+                f"| `≥ 3 splits > {_fmt_hbar(auto_cap * 2)}` | 🔴 `DECLINED` |"
+            ),
+            (
+                f"| **R7** | Size `> {_fmt_hbar(auto_cap)}` or x402 `HIGH_VOL`/`THIN_LIQUIDITY` "
+                "| **Guardian `ScheduleCreate`** | 🟡 `REFER` |"
+            ),
+        ]
+        custody_note = (
+            f"> **Two-Key On-Chain Custody & Schedule Scope:** The Agent hot sub-account is "
+            f"tightly capped at a **`6.00 HBAR` float** (`5.00 HBAR` Tier-1 Auto Cap + "
+            f"`1.00 HBAR` gas reserve), so any trade above the `5.00 HBAR` Tier-1 cap physically "
+            f"requires funding from the **Guardian Vault** "
+            f"([`{ready['guardian_account_id']}`]({mandate_info['guardian_hashscan_url']})). "
+            "For Tier-2 `REFER` orders, the Agent submits a native Hedera **`ScheduleCreate`** "
+            "releasing the HBAR tranche from the Vault with the cycle/proposal hash in its memo; "
+            "once the separate Guardian key submits **`ScheduleSign`**, the Agent executes the "
+            "approved SaucerSwap swap."
+        )
+        st.markdown("\n".join(legend_rows) + "\n\n" + custody_note)
 
     # Secondary stress tests & custom prompt (collapsed so the result stays above the fold)
     extra_title = "🧪 Additional Guardrail Stress Tests & Custom Natural-Language Prompt"
@@ -660,7 +673,8 @@ def main() -> None:
                     f"Vault Release: `{_fmt_hbar(sim_cyc['proposal']['amount_in_base_units'])}`  \n"
                     f"{reason_line}  \n"
                     "_In Live Mode, this queues a two-key Hedera ScheduleCreate requiring "
-                    f"Guardian Vault (`{ready['guardian_account_id']}`) co-signature._"
+                    f"Guardian Vault ([`{ready['guardian_account_id']}`]"
+                    f"({mandate_info['guardian_hashscan_url']})) co-signature._"
                 )
                 c2.button(
                     "✍️ Co-Sign (Live + PIN)",
