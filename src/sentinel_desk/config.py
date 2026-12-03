@@ -1,0 +1,127 @@
+"""Typed runtime configuration, default mandate factory, and fail-fast boot guards."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from sentinel_desk.domain.errors import NetworkGuardError
+from sentinel_desk.domain.models import AllowedPair, TradeMandate
+
+
+class SystemClock:
+    """Live UTC wall clock implementing ClockPort."""
+
+    def now_utc(self) -> datetime:
+        return datetime.now(UTC)
+
+
+class SentinelSettings(BaseSettings):
+    """Application settings loaded from SENTINEL_* environment variables."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="SENTINEL_",
+        env_file=None,  # Explicit opt-in only; tests never auto-read developer .env files
+        extra="ignore",
+    )
+
+    hedera_network: str = "mock"  # "mock" | "testnet"; "mainnet" is hard-blocked at boot
+    llm_mode: Literal["fake", "live"] = "fake"
+
+    # ECDSA two-key split (Testnet)
+    agent_account_id: str = "0.0.7000001"
+    agent_private_key: str = ""
+    guardian_account_id: str = "0.0.7000002"
+    guardian_private_key: str = ""
+
+    # Hedera Testnet infrastructure
+    mirror_node_url: str = "https://testnet.mirrornode.hedera.com"
+    mirror_node_max_lag_seconds: int = Field(default=30, ge=5, le=300)
+    hashio_rpc_url: str = "https://testnet.hashio.io/api"
+    hcs_audit_topic_id: str = "0.0.7000003"
+
+    # SaucerSwap V1 Testnet defaults (WHBAR / SAUCE Pool 0.0.2656382)
+    saucerswap_api_url: str = "https://test-api.saucerswap.finance"
+    saucerswap_router_id: str = "0.0.19264"
+    saucerswap_pool_id: str = "0.0.2656382"
+    whbar_token_id: str = "0.0.15058"
+    sauce_token_id: str = "0.0.1183558"
+
+    # x402 Paid Signal Oracle via Blocky402 Testnet
+    blocky402_facilitator_url: str = "https://api.testnet.blocky402.com"
+    signal_oracle_url: str = "http://127.0.0.1:8000/x402/signal"
+    signal_recipient_account_id: str = "0.0.7000002"
+    signal_price_tinybars: int = Field(default=1_000_000, ge=1)  # 0.01 HBAR
+
+    # Google ADK / Gemini
+    gemini_model: str = "gemini-2.5-flash"
+
+    # Persistence & demo controls
+    db_path: str = "./data/sentinel_desk.sqlite3"
+    demo_guardian_pin: str = "sentinel-demo"
+    cors_allow_origins: str = "http://localhost:8501,http://127.0.0.1:8501"
+
+    # Default mandate parameters (exact integer tinybars & bps)
+    auto_approve_limit_tinybars: int = Field(default=500_000_000, gt=0)  # 5 HBAR
+    hard_per_trade_limit_tinybars: int = Field(default=2_500_000_000, gt=0)  # 25 HBAR
+    rolling_window_limit_tinybars: int = Field(default=5_000_000_000, gt=0)  # 50 HBAR
+    rolling_window_seconds: int = Field(default=86_400, ge=60)
+    max_slippage_bps: int = Field(default=150, ge=1, le=10_000)
+    max_price_impact_bps: int = Field(default=200, ge=1, le=10_000)
+
+    def cors_origins_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_allow_origins.split(",") if o.strip()]
+
+    def agent_uaid(self) -> str:
+        net = "hedera:testnet" if self.hedera_network == "testnet" else "mock:local"
+        return (
+            f"uaid:aid:sentinel-desk;uid={self.agent_account_id};"
+            f"proto=hedera;nativeId={net}:{self.agent_account_id}"
+        )
+
+
+def validate_startup_invariants(settings: SentinelSettings) -> None:
+    """Fail-fast boot guard rejecting unsafe networks or missing live credentials."""
+    network = settings.hedera_network.strip().lower()
+    if network == "mainnet":
+        raise NetworkGuardError("HEDERA_NETWORK=mainnet is strictly blocked in SentinelDesk v0.1.")
+    if network not in ("mock", "testnet"):
+        raise NetworkGuardError(
+            f"Unsupported SENTINEL_HEDERA_NETWORK='{settings.hedera_network}'; "
+            "expected 'mock' or 'testnet'."
+        )
+    if network == "testnet" and not settings.agent_private_key.strip():
+        raise NetworkGuardError(
+            "SENTINEL_AGENT_PRIVATE_KEY is required when SENTINEL_HEDERA_NETWORK=testnet."
+        )
+
+
+def build_default_mandate(settings: SentinelSettings, now_utc: datetime) -> TradeMandate:
+    """Construct the active WHBAR -> SAUCE mandate from typed settings."""
+    whbar_sauce = AllowedPair(
+        token_in=settings.whbar_token_id,
+        token_out=settings.sauce_token_id,
+        router_id=settings.saucerswap_router_id,
+        pool_id=settings.saucerswap_pool_id,
+        token_in_symbol="WHBAR",
+        token_out_symbol="SAUCE",
+        token_in_decimals=8,
+        token_out_decimals=6,
+    )
+    return TradeMandate(
+        mandate_id="mandate-whbar-sauce-v1",
+        agent_account_id=settings.agent_account_id,
+        guardian_account_id=settings.guardian_account_id,
+        allowed_pairs=(whbar_sauce,),
+        auto_approve_limit_base_units=settings.auto_approve_limit_tinybars,
+        hard_per_trade_limit_base_units=settings.hard_per_trade_limit_tinybars,
+        rolling_window_limit_base_units=settings.rolling_window_limit_tinybars,
+        rolling_window_seconds=settings.rolling_window_seconds,
+        max_slippage_bps=settings.max_slippage_bps,
+        max_price_impact_bps=settings.max_price_impact_bps,
+        valid_from=now_utc - timedelta(hours=1),
+        valid_until=now_utc + timedelta(days=30),
+    )
