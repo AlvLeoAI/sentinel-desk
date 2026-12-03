@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 
 from sentinel_desk.config import (
@@ -10,6 +12,7 @@ from sentinel_desk.config import (
     validate_startup_invariants,
 )
 from sentinel_desk.domain.errors import NetworkGuardError
+from sentinel_desk.domain.models import sha256_digest
 from tests.conftest import FIXED_NOW
 
 
@@ -41,7 +44,9 @@ def test_testnet_rejects_placeholder_account_ids() -> None:
 def test_mock_mode_boots_cleanly_and_builds_mandate() -> None:
     settings = SentinelSettings(hedera_network="mock")
     validate_startup_invariants(settings)
-    mandate = build_default_mandate(settings, FIXED_NOW)
-    assert mandate.allowed_pairs[0].token_in == "0.0.15058"
-    assert mandate.allowed_pairs[0].token_out == "0.0.1183558"
+    m1 = build_default_mandate(settings, FIXED_NOW)
+    m2 = build_default_mandate(settings, FIXED_NOW + timedelta(hours=5))
+    assert m1.allowed_pairs[0].token_in == "0.0.15058"
+    assert m1.allowed_pairs[0].token_out == "0.0.1183558"
+    assert sha256_digest(m1) == sha256_digest(m2)
     assert "uaid:aid:sentinel-desk" in settings.agent_uaid()

@@ -131,6 +131,7 @@ def evaluate_trade_proposal(
     proposal: TradeProposal,
     recent_swaps: Sequence[HistoricalSwap],
     now_utc: datetime,
+    guardian_hbar_tinybars: int | None = None,
 ) -> GuardrailDecision:
     """Evaluate a proposed DeFi action through deterministic guardrails R1-R7."""
     if now_utc.tzinfo is None:
@@ -163,13 +164,11 @@ def evaluate_trade_proposal(
 
     # Clean HOLD short-circuit (still respects R1 mandate validity)
     if proposal.action == TradeAction.HOLD:
-        verdict = (
-            Verdict.DECLINED
-            if any(f.outcome == "DECLINED" for f in findings)
-            else Verdict.APPROVED
-        )
+        declined_findings = [f for f in findings if f.outcome == "DECLINED"]
+        verdict = Verdict.DECLINED if declined_findings else Verdict.APPROVED
         return GuardrailDecision(
             verdict=verdict,
+            primary_rule=declined_findings[0].rule_id if declined_findings else None,
             findings=tuple(findings),
             expected_amount_out_base_units=0,
             min_amount_out_base_units=0,
@@ -226,13 +225,32 @@ def evaluate_trade_proposal(
                 )
             )
         available = _available_input_balance(allowed_pair, mirror)
-        if available < proposal.amount_in_base_units:
+        is_tier2_vault_funded = (
+            proposal.amount_in_base_units > mandate.auto_approve_limit_base_units
+            and proposal.amount_in_base_units <= mandate.hard_per_trade_limit_base_units
+            and allowed_pair.token_in_symbol.upper() in ("HBAR", "WHBAR")
+        )
+        if is_tier2_vault_funded and guardian_hbar_tinybars is not None:
+            usable_vault = max(0, guardian_hbar_tinybars - MIN_GAS_RESERVE_TINYBARS)
+            if usable_vault < proposal.amount_in_base_units:
+                findings.append(
+                    RuleFinding(
+                        rule_id=RuleId.R2_PAIR_AND_ACCOUNT_READY,
+                        outcome="DECLINED",
+                        detail=(
+                            f"Insufficient Guardian Vault balance for Tier-2 ScheduleCreate: "
+                            f"vault_usable={usable_vault}, "
+                            f"requested={proposal.amount_in_base_units}."
+                        ),
+                    )
+                )
+        elif available < proposal.amount_in_base_units:
             findings.append(
                 RuleFinding(
                     rule_id=RuleId.R2_PAIR_AND_ACCOUNT_READY,
                     outcome="DECLINED",
                     detail=(
-                        f"Insufficient usable balance: available={available}, "
+                        f"Insufficient Tier-1 Agent hot-float balance: available={available}, "
                         f"requested={proposal.amount_in_base_units}."
                     ),
                 )
@@ -371,15 +389,21 @@ def evaluate_trade_proposal(
         )
 
     # Strict precedence: DECLINED > REFER > APPROVED
-    if any(f.outcome == "DECLINED" for f in findings):
+    declined_findings = [f for f in findings if f.outcome == "DECLINED"]
+    refer_findings = [f for f in findings if f.outcome == "REFER"]
+    if declined_findings:
         verdict = Verdict.DECLINED
-    elif any(f.outcome == "REFER" for f in findings):
+        primary_rule: RuleId | None = declined_findings[0].rule_id
+    elif refer_findings:
         verdict = Verdict.REFER
+        primary_rule = refer_findings[0].rule_id
     else:
         verdict = Verdict.APPROVED
+        primary_rule = None
 
     return GuardrailDecision(
         verdict=verdict,
+        primary_rule=primary_rule,
         findings=tuple(findings),
         expected_amount_out_base_units=expected_out,
         min_amount_out_base_units=min_out,

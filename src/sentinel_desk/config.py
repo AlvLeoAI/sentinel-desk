@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Literal
 
 from pydantic import Field
@@ -10,6 +10,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from sentinel_desk.domain.errors import NetworkGuardError
 from sentinel_desk.domain.models import AllowedPair, TradeMandate
+
+# Pinned immutable UTC window so mandate_hash is identical across HCS-14 & every cycle.
+DEFAULT_MANDATE_VALID_FROM = "2026-12-03T00:00:00+00:00"
+DEFAULT_MANDATE_VALID_UNTIL = "2027-01-03T00:00:00+00:00"
 
 
 class SystemClock:
@@ -62,10 +66,13 @@ class SentinelSettings(BaseSettings):
     # Persistence & demo controls
     db_path: str = "./data/sentinel_desk.sqlite3"
     demo_guardian_pin: str = "sentinel-demo"
+    demo_live_pin: str = ""  # Optional PIN gating live on-chain cycles; dry-run stays open
     max_cycles_per_minute: int = Field(default=6, ge=1, le=120)
     cors_allow_origins: str = "http://localhost:8501,http://127.0.0.1:8501"
 
-    # Default mandate parameters (exact integer tinybars & bps)
+    # Default mandate parameters (exact integer tinybars & bps; pinned window for stable hash)
+    mandate_valid_from: str = DEFAULT_MANDATE_VALID_FROM
+    mandate_valid_until: str = DEFAULT_MANDATE_VALID_UNTIL
     auto_approve_limit_tinybars: int = Field(default=500_000_000, gt=0)  # 5 HBAR
     hard_per_trade_limit_tinybars: int = Field(default=2_500_000_000, gt=0)  # 25 HBAR
     rolling_window_limit_tinybars: int = Field(default=5_000_000_000, gt=0)  # 50 HBAR
@@ -123,8 +130,12 @@ def validate_startup_invariants(settings: SentinelSettings) -> None:
                 )
 
 
-def build_default_mandate(settings: SentinelSettings, now_utc: datetime) -> TradeMandate:
-    """Construct the active WHBAR -> SAUCE mandate from typed settings."""
+def build_default_mandate(
+    settings: SentinelSettings,
+    now_utc: datetime | None = None,
+) -> TradeMandate:
+    """Construct the active WHBAR -> SAUCE mandate with deterministic pinned validity window."""
+    _ = now_utc
     whbar_sauce = AllowedPair(
         token_in=settings.whbar_token_id,
         token_out=settings.sauce_token_id,
@@ -146,6 +157,6 @@ def build_default_mandate(settings: SentinelSettings, now_utc: datetime) -> Trad
         rolling_window_seconds=settings.rolling_window_seconds,
         max_slippage_bps=settings.max_slippage_bps,
         max_price_impact_bps=settings.max_price_impact_bps,
-        valid_from=now_utc - timedelta(hours=1),
-        valid_until=now_utc + timedelta(days=30),
+        valid_from=datetime.fromisoformat(settings.mandate_valid_from),
+        valid_until=datetime.fromisoformat(settings.mandate_valid_until),
     )

@@ -296,6 +296,55 @@ def test_r7_high_volatility_x402_regime_refers_even_small_trade(
     assert any(f.rule_id == RuleId.R7_HITL_ESCALATION for f in decision.findings)
 
 
+def test_tier2_refer_uses_guardian_vault_balance_when_agent_holds_tier1_float(
+    sample_mandate: TradeMandate,
+    sample_mirror: MirrorAccountSnapshot,
+    sample_pool: PoolSnapshot,
+    sample_signal: X402SignalReceipt,
+    sample_proposal: TradeProposal,
+) -> None:
+    # Agent holds only an 8 HBAR Tier-1 hot float; Guardian Vault holds 950 HBAR.
+    low_float_agent = sample_mirror.model_copy(update={"hbar_tinybars": 800_000_000})
+    tier2 = sample_proposal.model_copy(update={"amount_in_base_units": 1_000_000_000})  # 10 HBAR
+
+    decision = evaluate_trade_proposal(
+        mandate=sample_mandate,
+        mirror=low_float_agent,
+        pool=sample_pool,
+        signal=sample_signal,
+        proposal=tier2,
+        recent_swaps=(),
+        now_utc=FIXED_NOW,
+        guardian_hbar_tinybars=95_000_000_000,
+    )
+    assert decision.verdict == Verdict.REFER
+    assert decision.primary_rule == RuleId.R7_HITL_ESCALATION
+
+
+def test_primary_rule_identifies_declined_blocker_over_secondary_refer(
+    sample_mandate: TradeMandate,
+    sample_mirror: MirrorAccountSnapshot,
+    sample_pool: PoolSnapshot,
+    sample_signal: X402SignalReceipt,
+    sample_proposal: TradeProposal,
+) -> None:
+    bad_slippage_tier2 = sample_proposal.model_copy(
+        update={"amount_in_base_units": 1_200_000_000, "max_slippage_bps": 400}
+    )
+    decision = evaluate_trade_proposal(
+        mandate=sample_mandate,
+        mirror=sample_mirror,
+        pool=sample_pool,
+        signal=sample_signal,
+        proposal=bad_slippage_tier2,
+        recent_swaps=(),
+        now_utc=FIXED_NOW,
+        guardian_hbar_tinybars=95_000_000_000,
+    )
+    assert decision.verdict == Verdict.DECLINED
+    assert decision.primary_rule == RuleId.R3_MAX_SLIPPAGE_EXCEEDED
+
+
 def test_float_money_is_rejected_at_domain_boundary() -> None:
     with pytest.raises(ValidationError):
         TradeProposal(

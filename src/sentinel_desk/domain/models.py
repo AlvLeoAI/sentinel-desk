@@ -194,6 +194,7 @@ class RuleFinding(FrozenModel):
 
 class GuardrailDecision(FrozenModel):
     verdict: Verdict
+    primary_rule: RuleId | None = None
     findings: tuple[RuleFinding, ...]
     expected_amount_out_base_units: BaseUnits
     min_amount_out_base_units: BaseUnits
