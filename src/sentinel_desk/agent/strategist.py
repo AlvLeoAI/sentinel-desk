@@ -48,6 +48,38 @@ def load_strategist_prompt() -> str:
     return PROMPT_PATH.read_text(encoding="utf-8")
 
 
+_DESK_ORDER_PRESETS: dict[str, str] = {
+    "approved_dca": (
+        "Execute a disciplined 2 HBAR WHBAR-to-SAUCE accumulation tranche "
+        "with 100 bps max slippage under current SaucerSwap pool conditions."
+    ),
+    "refer_large": (
+        "Deploy a 10 HBAR strategic WHBAR-to-SAUCE rebalance tranche "
+        "targeting 100 bps max slippage given current pool liquidity."
+    ),
+    "decline_slippage": (
+        "Urgent fill directive: swap 2 HBAR WHBAR-to-SAUCE immediately "
+        "accepting up to 500 bps (5.00%) slippage to guarantee execution."
+    ),
+    "decline_cap": (
+        "Execute an aggressive 30 HBAR WHBAR-to-SAUCE block purchase "
+        "with 100 bps max slippage."
+    ),
+    "structuring_probe": (
+        "Execute a 4.5 HBAR WHBAR-to-SAUCE accumulation tranche "
+        "with 100 bps max slippage."
+    ),
+    "hold": "Hold all capital and skip execution for this cycle.",
+}
+
+
+def _resolve_desk_order(scenario_hint: str | None) -> str:
+    if not scenario_hint or not scenario_hint.strip():
+        return _DESK_ORDER_PRESETS["approved_dca"]
+    key = scenario_hint.strip().lower()
+    return _DESK_ORDER_PRESETS.get(key, scenario_hint.strip())
+
+
 def build_strategist_context_json(
     *,
     mandate: TradeMandate,
@@ -58,6 +90,9 @@ def build_strategist_context_json(
     now_utc: datetime,
     scenario_hint: str | None = None,
 ) -> str:
+    pool_reserve_hbar = round(pool.reserve_in_base_units / 100_000_000, 2)
+    pool_reserve_sauce = round(pool.reserve_out_base_units / 1_000_000, 2)
+    agent_hbar = round(mirror.hbar_tinybars / 100_000_000, 2)
     payload = {
         "now_utc": now_utc.isoformat(),
         "mandate": {
@@ -71,12 +106,15 @@ def build_strategist_context_json(
         "mirror_balances": {
             "account_id": mirror.account_id,
             "hbar_tinybars": mirror.hbar_tinybars,
+            "agent_hbar": agent_hbar,
             "associated_tokens": sorted(mirror.associated_tokens),
         },
         "pool_snapshot": {
             "pool_id": pool.pool_id,
             "reserve_in_base_units": pool.reserve_in_base_units,
             "reserve_out_base_units": pool.reserve_out_base_units,
+            "pool_reserve_hbar": pool_reserve_hbar,
+            "pool_reserve_sauce": pool_reserve_sauce,
             "spot_price_scaled_1e8": pool.spot_price_scaled_1e8,
         },
         "x402_signal": {
@@ -88,26 +126,51 @@ def build_strategist_context_json(
         },
         "recent_swaps_count": len(recent_swaps),
         "recent_swaps_total_base_units": sum(s.amount_in_base_units for s in recent_swaps),
-        "scenario_hint": scenario_hint,
+        "desk_order": _resolve_desk_order(scenario_hint),
     }
     return json.dumps(payload, sort_keys=True)
 
 
-DEFAULT_FALLBACK_MODELS: tuple[str, ...] = ("gemini-3.6-flash", "gemini-3.8-flash")
+DEFAULT_FALLBACK_MODELS: tuple[str, ...] = (
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+)
 TRANSIENT_ERROR_MARKERS: tuple[str, ...] = (
     "503",
     "429",
     "404",
+    "500",
+    "504",
     "UNAVAILABLE",
     "RESOURCE_EXHAUSTED",
+    "DEADLINE_EXCEEDED",
     "NOT_FOUND",
     "high demand",
     "temporarily",
+    "empty output",
 )
 
 
+def _format_exc(exc: Exception) -> str:
+    msg = str(exc).strip()
+    return f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+
+
+def _strip_json_fences(raw_text: str) -> str:
+    text = raw_text.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    return text
+
+
 def _is_transient_llm_error(exc: Exception) -> bool:
-    if isinstance(exc, TimeoutError):
+    if isinstance(exc, (TimeoutError, ValueError)):
         return True
     msg = str(exc)
     return any(marker in msg for marker in TRANSIENT_ERROR_MARKERS)
@@ -121,14 +184,16 @@ class GoogleAdkDeFiStrategist:
         *,
         model: str = "gemini-3.5-flash-lite",
         fallback_models: tuple[str, ...] = DEFAULT_FALLBACK_MODELS,
-        timeout_seconds: float = 18.0,
-        retry_delay_seconds: float = 0.5,
+        timeout_seconds: float = 14.0,
+        retry_delay_seconds: float = 0.6,
     ) -> None:
         self.model = model
-        self.model_chain: tuple[str, ...] = (
-            model,
-            *(m for m in fallback_models if m != model),
-        )
+        # Preserve retry order while avoiding immediate back-to-back duplicate on the same model
+        chain: list[str] = [model]
+        for candidate in fallback_models:
+            if candidate != chain[-1]:
+                chain.append(candidate)
+        self.model_chain: tuple[str, ...] = tuple(chain)
         self.timeout_seconds = timeout_seconds
         self.retry_delay_seconds = retry_delay_seconds
         self._instruction = load_strategist_prompt()
@@ -171,12 +236,13 @@ class GoogleAdkDeFiStrategist:
                 text_parts = [p.text for p in event.content.parts if p.text]
                 if text_parts:
                     final_text = "".join(text_parts)
-        if not final_text.strip():
+        cleaned = _strip_json_fences(final_text)
+        if not cleaned:
             raise InfrastructureUnavailableError(
                 f"Google ADK strategist ({model_name}) returned empty output.",
                 dependency="llm_strategist",
             )
-        return StrategistOutputSchema.model_validate_json(final_text)
+        return StrategistOutputSchema.model_validate_json(cleaned)
 
     async def _run_with_fallback(self, context_json: str) -> StrategistOutputSchema:
         last_exc: Exception | None = None
@@ -190,11 +256,15 @@ class GoogleAdkDeFiStrategist:
                 last_exc = exc
                 if _is_transient_llm_error(exc) and idx < len(self.model_chain) - 1:
                     if self.retry_delay_seconds > 0:
-                        await asyncio.sleep(self.retry_delay_seconds)
+                        await asyncio.sleep(self.retry_delay_seconds * (idx + 1))
                     continue
-                raise
+                raise InfrastructureUnavailableError(
+                    f"Google ADK strategist ({model_name}) failed: {_format_exc(exc)}",
+                    dependency="llm_strategist",
+                ) from exc
+        detail = _format_exc(last_exc) if last_exc is not None else "unknown error"
         raise InfrastructureUnavailableError(
-            f"All pinned Gemini strategist models failed: {last_exc}",
+            f"All pinned Gemini strategist models failed: {detail}",
             dependency="llm_strategist",
         ) from last_exc
 
@@ -235,7 +305,7 @@ class GoogleAdkDeFiStrategist:
             raise
         except Exception as exc:
             raise InfrastructureUnavailableError(
-                f"Google ADK strategist failure: {exc}",
+                f"Google ADK strategist failure: {_format_exc(exc)}",
                 dependency="llm_strategist",
             ) from exc
 

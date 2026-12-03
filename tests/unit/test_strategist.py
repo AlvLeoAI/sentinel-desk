@@ -8,6 +8,8 @@ from sentinel_desk.agent.strategist import (
     FakeDeFiStrategist,
     GoogleAdkDeFiStrategist,
     StrategistOutputSchema,
+    _strip_json_fences,
+    build_strategist_context_json,
     load_strategist_prompt,
 )
 from sentinel_desk.domain.errors import InfrastructureUnavailableError
@@ -144,3 +146,56 @@ async def test_adk_strategist_raises_503_when_all_models_unavailable(
             recent_swaps=(),
             now_utc=FIXED_NOW,
         )
+
+
+def test_context_json_translates_presets_and_includes_human_reserves(
+    sample_mandate: TradeMandate,
+    sample_mirror: MirrorAccountSnapshot,
+    sample_pool: PoolSnapshot,
+    sample_signal: X402SignalReceipt,
+) -> None:
+    ctx = build_strategist_context_json(
+        mandate=sample_mandate,
+        mirror=sample_mirror,
+        pool=sample_pool,
+        signal=sample_signal,
+        recent_swaps=(),
+        now_utc=FIXED_NOW,
+        scenario_hint="decline_slippage",
+    )
+    assert "decline_slippage" not in ctx
+    assert "scenario_hint" not in ctx
+    assert "desk_order" in ctx
+    assert "pool_reserve_hbar" in ctx
+    assert "pool_reserve_sauce" in ctx
+    assert "500 bps" in ctx
+
+
+async def test_adk_strategist_formats_timeout_non_empty_and_strips_fences(
+    sample_mandate: TradeMandate,
+    sample_mirror: MirrorAccountSnapshot,
+    sample_pool: PoolSnapshot,
+    sample_signal: X402SignalReceipt,
+) -> None:
+    assert _strip_json_fences('```json\n{"a": 1}\n```') == '{"a": 1}'
+
+    strat = GoogleAdkDeFiStrategist(
+        model="gemini-3.5-flash-lite",
+        fallback_models=("gemini-3.6-flash",),
+        retry_delay_seconds=0.0,
+    )
+
+    async def always_timeout(_model: str, _ctx: str) -> StrategistOutputSchema:
+        raise TimeoutError()
+
+    strat._run_model = always_timeout  # type: ignore[method-assign]
+    with pytest.raises(InfrastructureUnavailableError) as exc_info:
+        await strat.propose_trade(
+            mandate=sample_mandate,
+            mirror=sample_mirror,
+            pool=sample_pool,
+            signal=sample_signal,
+            recent_swaps=(),
+            now_utc=FIXED_NOW,
+        )
+    assert "TimeoutError" in exc_info.value.message
