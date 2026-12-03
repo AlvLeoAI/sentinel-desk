@@ -5,7 +5,7 @@
 [![CI](https://github.com/AlvLeoAI/sentinel-desk/actions/workflows/ci.yml/badge.svg)](https://github.com/AlvLeoAI/sentinel-desk/actions/workflows/ci.yml)
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![Hedera Testnet](https://img.shields.io/badge/Hedera-Testnet_Live-222222)
-![Google ADK](https://img.shields.io/badge/Google_ADK-Gemini_2.5_Flash-4285F4?logo=google&logoColor=white)
+![Google ADK](https://img.shields.io/badge/Google_ADK-Gemini_3.5_Flash_Lite-4285F4?logo=google&logoColor=white)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green)
 
 > Built from scratch for **ETHGlobal Agentic Markets** (Dec 3–6, 2026) targeting Hedera's **Smartest DeFi Agent** track.
@@ -13,9 +13,11 @@
 ## Live Public Deployment (Google Cloud Run · `us-central1`)
 
 - **Interactive SentinelDesk Cockpit (UI — Zero Secrets):** https://sentinel-desk-ui-215088453665.us-central1.run.app
+  - Defaults to **🧪 Dry-Run Simulation Mode** (live Hedera Mirror Node + live SaucerSwap V1 reserves + live Gemini ADK + deterministic `R1–R7` with **0 HBAR spent** and zero PIN required).
+  - Live Testnet settlement, HCS-14 publishing, and Guardian `ScheduleSign` co-signing are **PIN-gated & rate-limited** so public visitors cannot drain Testnet funds.
 - **FastAPI Control Plane & OpenAPI Docs:** https://sentinel-desk-api-215088453665.us-central1.run.app/docs
 - **Live Readiness Probe:** https://sentinel-desk-api-215088453665.us-central1.run.app/health/ready
-- **Public Blocky402 HTTP `402` Signal Endpoint:** `POST https://sentinel-desk-api-215088453665.us-central1.run.app/x402/signal` *(returns x402 v2 `PAYMENT-REQUIRED` challenge for `hedera:testnet`, `feePayer: 0.0.7162784`)*
+- **Public Blocky402 HTTP `402` Signal Endpoint:** `POST https://sentinel-desk-api-215088453665.us-central1.run.app/x402/signal` *(self-hosted x402 resource server paying dedicated vendor `0.0.11719837` via Blocky402 `feePayer: 0.0.7162784`)*
 
 ---
 
@@ -24,9 +26,10 @@
 Most hackathon DeFi agents hand raw wallet keys straight to an LLM calling `swap()`. One hallucinated amount, thin-liquidity slippage spike, or prompt-injected trade instruction causes irreversible on-chain loss.
 
 **SentinelDesk** cleanly decouples **probabilistic LLM market reasoning** from **deterministic financial authority** on Hedera:
-- **Google ADK (Gemini)** reasons over live Hedera Mirror Node balances, live SaucerSwap V1 pool depth, and a live market-regime signal paid via **x402 (Blocky402)**—and outputs *only* a typed `TradeProposal` (`tools=[]`, zero signing keys).
+- **Google ADK (Gemini 3.5 Flash-Lite → 3.6 Flash → 3.8 Flash fallback chain)** reasons over live Hedera Mirror Node balances, live SaucerSwap V1 pool depth, and a live market-regime signal paid via **x402 (Blocky402)**—and outputs *only* a typed `TradeProposal` (`tools=[]`, zero signing keys).
 - A **pure deterministic guardrail engine (`R1–R7`)** running strictly in exact integer base units evaluates every proposal into **`APPROVED`**, **`REFER`**, or **`DECLINED`**.
-- Every verdict, x402 payment, swap hash, and `ScheduleCreate` ID is anchored immutably onto a public **HCS-14** Hedera Consensus Service topic verifiable on HashScan.
+- **Physical Two-Key On-Chain Custody:** The Agent hot sub-account ([`0.0.6884662`](https://hashscan.io/testnet/account/0.0.6884662)) holds only a small **Tier-1 float (`~8 HBAR`)**, while treasury capital (`~959 HBAR`) sits in the isolated **Guardian Vault** ([`0.0.11718200`](https://hashscan.io/testnet/account/0.0.11718200)). The Agent physically lacks funds to execute Tier-2 (`10 HBAR`) swaps until the Guardian key signs a native Hedera `ScheduleSign`.
+- Every verdict, `primary_rule`, x402 payment, swap hash, and `ScheduleCreate` ID is anchored immutably onto a public **HCS-14** Hedera Consensus Service topic verifiable on HashScan and hydrated on cold start so rolling `24h` velocity and ledger history survive container restarts.
 
 ---
 
@@ -34,10 +37,11 @@ Most hackathon DeFi agents hand raw wallet keys straight to an LLM calling `swap
 
 | Milestone | On-Chain Artifact | HashScan Verification |
 | :--- | :--- | :--- |
-| **HCS-14 Identity & Audit Topic** | `uaid:aid:sentinel-desk;uid=0.0.6884662` (Seq #1 manifest + per-decision logs) | [Topic `0.0.11718201`](https://hashscan.io/testnet/topic/0.0.11718201) |
-| **x402 Paid Signal (Blocky402)** | Gas-sponsored `exact` HBAR settlement (`feePayer: 0.0.7162784`) | [Tx `0.0.7162784@1796330678.097705655`](https://hashscan.io/testnet/transaction/0.0.7162784-1796330678-097705655) |
+| **3-Account Custody & Vendor Split** | Agent Hot Float (`~8.01 HBAR`) · Guardian Vault (`~959.29 HBAR`) · Dedicated x402 Vendor (`5 HBAR`) | [Agent `0.0.6884662`](https://hashscan.io/testnet/account/0.0.6884662) · [Vault `0.0.11718200`](https://hashscan.io/testnet/account/0.0.11718200) · [Vendor `0.0.11719837`](https://hashscan.io/testnet/account/0.0.11719837) · [Vault Sweep Tx](https://hashscan.io/testnet/transaction/0.0.6884662-1796336795-134013414) |
+| **HCS-14 Identity & Audit Topic** | `uaid:aid:sentinel-desk;uid=0.0.6884662` · Pinned immutable `mandate_hash=f1afe5d587ab4889` (Seq #8) | [Topic `0.0.11718201`](https://hashscan.io/testnet/topic/0.0.11718201) |
+| **x402 Paid Signal (Blocky402)** | Gas-sponsored `exact` HBAR settlement (`0.01 HBAR` Agent → Dedicated Vendor `0.0.11719837`, `feePayer: 0.0.7162784`) | [Tx `0.0.7162784@1796337681.457608938`](https://hashscan.io/testnet/transaction/0.0.7162784-1796337681-457608938) |
 | **Tier-1 `APPROVED` Swap** | Autonomous SaucerSwap V1 `WHBAR → SAUCE` swap (`0.0.19264`) | [Swap `0x14513c62...72f874`](https://hashscan.io/testnet/transaction/0x14513c62617e44e3e2326199a2bac87c7fb28b81375c369d5c31ed730f72f874) |
-| **Tier-2 `REFER` HITL Proposal** | Native Hedera `ScheduleCreate` + separate Guardian `ScheduleSign` | [Schedule `0.0.11718662`](https://hashscan.io/testnet/schedule/0.0.11718662) → [Executed Swap `0x2209b1a6...ef6d5e`](https://hashscan.io/testnet/transaction/0x2209b1a670516b2366a3f6bb3f8e41ffa9b85ca3b635098792bf06fc09ef6d5e) |
+| **Tier-2 `REFER` Vault-Gated Swap** | `10 HBAR` swap gated from `8.49 HBAR` Agent float via `ScheduleCreate` + Guardian `ScheduleSign` (HCS Seq #9–10) | [Schedule `0.0.11719975`](https://hashscan.io/testnet/schedule/0.0.11719975) → [Sign Tx](https://hashscan.io/testnet/transaction/0.0.11718200-1796337699-807475090) → [Swap `0x52a86126...7dbea`](https://hashscan.io/testnet/transaction/0x52a861261a6115f0a735273ac1f535c31c6ed8e51c3d6567b923aea7d797dbea) |
 | **`DECLINED` Guardrail Block** | `R3_MAX_SLIPPAGE_EXCEEDED` — 0 tinybars moved, denial logged on-chain | [HCS Seq #5 on Topic `0.0.11718201`](https://hashscan.io/testnet/topic/0.0.11718201) |
 
 ---
@@ -50,7 +54,7 @@ flowchart TD
     API --> Mirror["Hedera Mirror Node (Balances, HTS Assoc, Freshness <= 30s)"]
     API --> Oracle["SaucerSwap V1 Oracle (Pool 0.0.2656382 WHBAR/SAUCE)"]
     API --> X402["Blocky402 x402 Signal Flow (HTTP 402 -> Low-S ECDSA -> Settle)"]
-    X402 --> ADK["Google ADK Strategist (Gemini 2.5 Flash, tools=[], include_contents='none')"]
+    X402 --> ADK["Google ADK Strategist (Gemini 3.5 Flash-Lite, tools=[], include_contents='none')"]
     ADK -->|"Typed TradeProposal"| Guard["Pure Deterministic Guardrails (R1-R7, Integer Base Units)"]
 
     Guard -->|"DECLINED"| Block["Block Pre-Execution (0 Funds Moved)"]
