@@ -145,8 +145,25 @@ def create_app(
 
     orch = orchestrator or _build_default_orchestrator(cfg, app)
     cycle_timestamps: deque[float] = deque()
+    guardian_timestamps: deque[float] = deque()
     app.state.settings = cfg
     app.state.orchestrator = orch
+
+    def _check_rate_limit(bucket: deque[float], max_per_min: int) -> JSONResponse | None:
+        now_ts = orch.clock.now_utc().timestamp()
+        while bucket and (now_ts - bucket[0]) > 60.0:
+            bucket.popleft()
+        if len(bucket) >= max_per_min:
+            err = ErrorResponseDTO(
+                error_code="RATE_LIMIT_EXCEEDED",
+                message=(
+                    f"Public demo rate limit reached ({max_per_min} requests/min). "
+                    "Wait briefly before retrying."
+                ),
+            )
+            return JSONResponse(status_code=429, content=err.model_dump(mode="json"))
+        bucket.append(now_ts)
+        return None
 
     @app.exception_handler(SentinelError)
     async def handle_sentinel_error(_request: Request, exc: SentinelError) -> JSONResponse:
@@ -194,9 +211,15 @@ def create_app(
         }
 
     @app.post("/api/v1/identity/publish")
-    async def publish_identity() -> dict[str, object]:
+    async def publish_identity() -> JSONResponse:
+        limited = _check_rate_limit(guardian_timestamps, cfg.max_cycles_per_minute)
+        if limited is not None:
+            return limited
         res = await orch.publish_agent_identity()
-        return {"agent_uaid": cfg.agent_uaid(), "hcs_anchor": res.model_dump(mode="json")}
+        return JSONResponse(
+            status_code=200,
+            content={"agent_uaid": cfg.agent_uaid(), "hcs_anchor": res.model_dump(mode="json")},
+        )
 
     @app.get("/api/v1/telemetry/live")
     async def get_live_telemetry(
@@ -247,19 +270,9 @@ def create_app(
 
     @app.post("/api/v1/cycles/run")
     async def run_cycle(body: RunCycleRequestDTO) -> JSONResponse:
-        now_ts = orch.clock.now_utc().timestamp()
-        while cycle_timestamps and (now_ts - cycle_timestamps[0]) > 60.0:
-            cycle_timestamps.popleft()
-        if len(cycle_timestamps) >= cfg.max_cycles_per_minute:
-            err = ErrorResponseDTO(
-                error_code="RATE_LIMIT_EXCEEDED",
-                message=(
-                    f"Public demo rate limit reached ({cfg.max_cycles_per_minute} cycles/min). "
-                    "Wait briefly before triggering another live cycle."
-                ),
-            )
-            return JSONResponse(status_code=429, content=err.model_dump(mode="json"))
-        cycle_timestamps.append(now_ts)
+        limited = _check_rate_limit(cycle_timestamps, cfg.max_cycles_per_minute)
+        if limited is not None:
+            return limited
 
         envelope = await orch.run_cycle(
             idempotency_key=body.idempotency_key,
@@ -269,12 +282,16 @@ def create_app(
         return JSONResponse(status_code=200, content=envelope.model_dump(mode="json"))
 
     @app.post("/api/v1/schedules/{schedule_id}/sign")
-    async def sign_schedule(schedule_id: str, body: GuardianSignRequestDTO) -> dict[str, object]:
+    async def sign_schedule(schedule_id: str, body: GuardianSignRequestDTO) -> JSONResponse:
+        limited = _check_rate_limit(guardian_timestamps, cfg.max_cycles_per_minute)
+        if limited is not None:
+            return limited
+
         envelope = await orch.guardian_approve_schedule(
             schedule_id=schedule_id,
             guardian_pin=body.guardian_pin,
         )
-        return envelope.model_dump(mode="json")
+        return JSONResponse(status_code=200, content=envelope.model_dump(mode="json"))
 
     @app.get("/api/v1/cycles")
     async def list_cycles(limit: int = Query(default=25, ge=1, le=100)) -> dict[str, object]:

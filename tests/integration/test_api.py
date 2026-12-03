@@ -128,3 +128,13 @@ def test_api_live_telemetry_and_rate_limiter(tmp_path: Path) -> None:
     limited = client.post("/api/v1/cycles/run", json={"idempotency_key": "rl-3"})
     assert limited.status_code == 429
     assert limited.json()["error_code"] == "RATE_LIMIT_EXCEEDED"
+
+    # Guardian / identity actions are also rate-limited independently
+    assert client.post("/api/v1/identity/publish").status_code == 200
+    assert client.post("/api/v1/identity/publish").status_code == 200
+    g_limited = client.post(
+        "/api/v1/schedules/0.0.8000001/sign",
+        json={"guardian_pin": settings.demo_guardian_pin},
+    )
+    assert g_limited.status_code == 429
+    assert g_limited.json()["error_code"] == "RATE_LIMIT_EXCEEDED"
