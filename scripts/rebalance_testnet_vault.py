@@ -59,7 +59,7 @@ def _update_env_key(env_path: Path, key: str, new_value: str) -> None:
     env_path.write_text("\n".join(out) + "\n", encoding="utf-8")
 
 
-async def _run(*, target_float_tinybars: int, write_env: bool) -> int:
+async def _run(*, target_float_tinybars: int, write_env: bool, skip_hcs: bool) -> int:
     env_path = Path(".env")
     load_dotenv(env_path, override=True)
     settings = SentinelSettings()
@@ -175,6 +175,9 @@ async def _run(*, target_float_tinybars: int, write_env: bool) -> int:
         client.close()
 
     # Step 3: Republish HCS-14 Identity & Mandate Manifest with pinned immutable mandate_hash
+    if skip_hcs:
+        print("[3/3] Skipping HCS-14 manifest republish (--skip-hcs set).")
+        return 0
     print("[3/3] Republishing HCS-14 Identity & Mandate Manifest with pinned mandate_hash...")
     mandate = build_default_mandate(settings, now)
     mandate_hash = sha256_digest(mandate)
@@ -216,9 +219,20 @@ def main() -> int:
         action="store_true",
         help="Persist newly provisioned SENTINEL_SIGNAL_RECIPIENT_ACCOUNT_ID to local .env.",
     )
+    parser.add_argument(
+        "--skip-hcs",
+        action="store_true",
+        help="Skip republishing HCS-14 manifest when pinned manifest is already anchored.",
+    )
     args = parser.parse_args()
     target_tinybars = int(round(args.target_float_hbar * 100_000_000))
-    return asyncio.run(_run(target_float_tinybars=target_tinybars, write_env=args.write_env))
+    return asyncio.run(
+        _run(
+            target_float_tinybars=target_tinybars,
+            write_env=args.write_env,
+            skip_hcs=args.skip_hcs,
+        )
+    )
 
 
 if __name__ == "__main__":

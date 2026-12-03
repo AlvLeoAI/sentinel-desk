@@ -93,6 +93,12 @@ def build_strategist_context_json(
     pool_reserve_hbar = round(pool.reserve_in_base_units / 100_000_000, 2)
     pool_reserve_sauce = round(pool.reserve_out_base_units / 1_000_000, 2)
     agent_hbar = round(mirror.hbar_tinybars / 100_000_000, 2)
+    implied_spot = (
+        round(pool_reserve_sauce / pool_reserve_hbar, 2) if pool_reserve_hbar > 0 else 0.0
+    )
+    curve_impact_per_10_hbar_bps = (
+        round((10.0 / pool_reserve_hbar) * 10_000, 2) if pool_reserve_hbar > 0 else 0.0
+    )
     payload = {
         "now_utc": now_utc.isoformat(),
         "mandate": {
@@ -115,6 +121,9 @@ def build_strategist_context_json(
             "reserve_out_base_units": pool.reserve_out_base_units,
             "pool_reserve_hbar": pool_reserve_hbar,
             "pool_reserve_sauce": pool_reserve_sauce,
+            "implied_spot_sauce_per_hbar": implied_spot,
+            "amm_fee_bps": 30,
+            "curve_impact_bps_per_10_hbar": curve_impact_per_10_hbar_bps,
             "spot_price_scaled_1e8": pool.spot_price_scaled_1e8,
         },
         "x402_signal": {
