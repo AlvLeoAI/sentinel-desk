@@ -10,6 +10,13 @@
 
 > Built from scratch for **ETHGlobal Agentic Markets** (Dec 3–6, 2026) targeting Hedera's **Smartest DeFi Agent** track.
 
+## Live Public Deployment (Google Cloud Run · `us-central1`)
+
+- **Interactive SentinelDesk Cockpit (UI — Zero Secrets):** https://sentinel-desk-ui-215088453665.us-central1.run.app
+- **FastAPI Control Plane & OpenAPI Docs:** https://sentinel-desk-api-215088453665.us-central1.run.app/docs
+- **Live Readiness Probe:** https://sentinel-desk-api-215088453665.us-central1.run.app/health/ready
+- **Public Blocky402 HTTP `402` Signal Endpoint:** `POST https://sentinel-desk-api-215088453665.us-central1.run.app/x402/signal` *(returns x402 v2 `PAYMENT-REQUIRED` challenge for `hedera:testnet`, `feePayer: 0.0.7162784`)*
+
 ---
 
 ## Why SentinelDesk Exists
