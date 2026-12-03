@@ -25,6 +25,19 @@ def test_testnet_requires_agent_private_key() -> None:
         validate_startup_invariants(settings)
 
 
+def test_testnet_rejects_placeholder_account_ids() -> None:
+    settings = SentinelSettings(
+        hedera_network="testnet",
+        agent_private_key="0x" + "11" * 32,
+        agent_account_id="0.0.6884662",
+        guardian_account_id="0.0.6884663",
+        hcs_audit_topic_id="0.0.11718201",
+        signal_recipient_account_id="0.0.0000001",
+    )
+    with pytest.raises(NetworkGuardError, match="placeholder ID"):
+        validate_startup_invariants(settings)
+
+
 def test_mock_mode_boots_cleanly_and_builds_mandate() -> None:
     settings = SentinelSettings(hedera_network="mock")
     validate_startup_invariants(settings)

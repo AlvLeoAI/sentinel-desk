@@ -104,3 +104,27 @@ def test_api_maps_mirror_node_failure_to_http_503(tmp_path: Path) -> None:
     assert resp.status_code == 503
     assert resp.json()["error_code"] == "SYSTEM_ERROR"
     assert resp.json()["dependency"] == "mirror_node"
+
+
+def test_api_live_telemetry_and_rate_limiter(tmp_path: Path) -> None:
+    settings = SentinelSettings(
+        hedera_network="mock",
+        llm_mode="fake",
+        db_path=str(tmp_path / "api_rl.sqlite3"),
+        signal_oracle_url="http://testserver/x402/signal",
+        max_cycles_per_minute=2,
+    )
+    app = create_app(settings=settings)
+    client = TestClient(app)
+
+    telem = client.get("/api/v1/telemetry/live")
+    assert telem.status_code == 200
+    data = telem.json()
+    assert data["agent_balances"]["hbar_tinybars"] > 0
+    assert data["pool"]["token_out_symbol"] == "SAUCE"
+
+    assert client.post("/api/v1/cycles/run", json={"idempotency_key": "rl-1"}).status_code == 200
+    assert client.post("/api/v1/cycles/run", json={"idempotency_key": "rl-2"}).status_code == 200
+    limited = client.post("/api/v1/cycles/run", json={"idempotency_key": "rl-3"})
+    assert limited.status_code == 429
+    assert limited.json()["error_code"] == "RATE_LIMIT_EXCEEDED"

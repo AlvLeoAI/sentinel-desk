@@ -62,6 +62,7 @@ class SentinelSettings(BaseSettings):
     # Persistence & demo controls
     db_path: str = "./data/sentinel_desk.sqlite3"
     demo_guardian_pin: str = "sentinel-demo"
+    max_cycles_per_minute: int = Field(default=6, ge=1, le=120)
     cors_allow_origins: str = "http://localhost:8501,http://127.0.0.1:8501"
 
     # Default mandate parameters (exact integer tinybars & bps)
@@ -83,6 +84,18 @@ class SentinelSettings(BaseSettings):
         )
 
 
+_PLACEHOLDER_ENTITY_IDS = frozenset(
+    {
+        "0.0.0000000",
+        "0.0.0000001",
+        "0.0.0000002",
+        "0.0.7000001",
+        "0.0.7000002",
+        "0.0.7000003",
+    }
+)
+
+
 def validate_startup_invariants(settings: SentinelSettings) -> None:
     """Fail-fast boot guard rejecting unsafe networks or missing live credentials."""
     network = settings.hedera_network.strip().lower()
@@ -93,10 +106,21 @@ def validate_startup_invariants(settings: SentinelSettings) -> None:
             f"Unsupported SENTINEL_HEDERA_NETWORK='{settings.hedera_network}'; "
             "expected 'mock' or 'testnet'."
         )
-    if network == "testnet" and not settings.agent_private_key.strip():
-        raise NetworkGuardError(
-            "SENTINEL_AGENT_PRIVATE_KEY is required when SENTINEL_HEDERA_NETWORK=testnet."
-        )
+    if network == "testnet":
+        if not settings.agent_private_key.strip():
+            raise NetworkGuardError(
+                "SENTINEL_AGENT_PRIVATE_KEY is required when SENTINEL_HEDERA_NETWORK=testnet."
+            )
+        for field_name, val in (
+            ("SENTINEL_AGENT_ACCOUNT_ID", settings.agent_account_id),
+            ("SENTINEL_GUARDIAN_ACCOUNT_ID", settings.guardian_account_id),
+            ("SENTINEL_HCS_AUDIT_TOPIC_ID", settings.hcs_audit_topic_id),
+            ("SENTINEL_SIGNAL_RECIPIENT_ACCOUNT_ID", settings.signal_recipient_account_id),
+        ):
+            if val.strip() in _PLACEHOLDER_ENTITY_IDS:
+                raise NetworkGuardError(
+                    f"{field_name}='{val}' is a placeholder ID; configure a real Testnet ID."
+                )
 
 
 def build_default_mandate(settings: SentinelSettings, now_utc: datetime) -> TradeMandate:

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import json
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx
 
@@ -115,6 +118,50 @@ class LiveMirrorNodeClient:
                 dependency="mirror_node",
             ) from exc
 
+    async def fetch_topic_messages(
+        self,
+        topic_id: HederaEntityId,
+        *,
+        limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        """Read recent consensus messages directly from Hedera Mirror Node."""
+        headers = {"User-Agent": "SentinelDesk/0.1"}
+        try:
+            async with httpx.AsyncClient(
+                base_url=self.base_url,
+                timeout=self.timeout_seconds,
+                headers=headers,
+                transport=self._transport,
+            ) as client:
+                resp = await client.get(
+                    f"/api/v1/topics/{topic_id}/messages",
+                    params={"limit": max(1, min(limit, 25)), "order": "desc"},
+                )
+                if resp.status_code != 200:
+                    return []
+                items = resp.json().get("messages") or []
+        except Exception:
+            return []
+
+        decoded: list[dict[str, Any]] = []
+        for item in items:
+            raw_b64 = item.get("message", "")
+            parsed: Any
+            try:
+                text = base64.b64decode(raw_b64).decode("utf-8", errors="replace")
+                parsed = json.loads(text)
+            except Exception:
+                parsed = {"raw": raw_b64}
+            decoded.append(
+                {
+                    "sequence_number": item.get("sequence_number"),
+                    "consensus_timestamp": item.get("consensus_timestamp"),
+                    "running_hash": item.get("running_hash"),
+                    "payload": parsed,
+                }
+            )
+        return decoded
+
 
 class FakeMirrorNodeClient:
     """Deterministic offline Mirror Node adapter supporting fault injection."""
@@ -150,3 +197,12 @@ class FakeMirrorNodeClient:
             consensus_timestamp=now_utc - timedelta(seconds=2),
             fetched_at=now_utc,
         )
+
+    async def fetch_topic_messages(
+        self,
+        topic_id: HederaEntityId,
+        *,
+        limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        _ = (topic_id, limit)
+        return []

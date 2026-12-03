@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from typing import Any
 
 import httpx
@@ -143,6 +144,7 @@ def create_app(
     )
 
     orch = orchestrator or _build_default_orchestrator(cfg, app)
+    cycle_timestamps: deque[float] = deque()
     app.state.settings = cfg
     app.state.orchestrator = orch
 
@@ -196,14 +198,75 @@ def create_app(
         res = await orch.publish_agent_identity()
         return {"agent_uaid": cfg.agent_uaid(), "hcs_anchor": res.model_dump(mode="json")}
 
+    @app.get("/api/v1/telemetry/live")
+    async def get_live_telemetry(
+        hcs_limit: int = Query(default=10, ge=1, le=25),
+    ) -> dict[str, object]:
+        now = orch.clock.now_utc()
+        mandate = build_default_mandate(cfg, now)
+        pair = mandate.allowed_pairs[0]
+        agent_snap = await orch.mirror_node.fetch_account_snapshot(
+            cfg.agent_account_id,
+            expected_tokens=(pair.token_in, pair.token_out),
+            now_utc=now,
+        )
+        guardian_snap = await orch.mirror_node.fetch_account_snapshot(
+            cfg.guardian_account_id,
+            expected_tokens=(pair.token_in, pair.token_out),
+            now_utc=now,
+        )
+        pool_snap = await orch.market_oracle.fetch_pool_snapshot(
+            pair.pool_id,
+            pair.router_id,
+            pair.token_in,
+            pair.token_out,
+            now,
+        )
+        hcs_messages: list[dict[str, Any]] = []
+        if hasattr(orch.mirror_node, "fetch_topic_messages"):
+            hcs_messages = await orch.mirror_node.fetch_topic_messages(
+                cfg.hcs_audit_topic_id,
+                limit=hcs_limit,
+            )
+        return {
+            "observed_at": now.isoformat(),
+            "agent_balances": {
+                "account_id": agent_snap.account_id,
+                "hbar_tinybars": agent_snap.hbar_tinybars,
+                "sauce_base_units": agent_snap.token_balances.get(pair.token_out, 0),
+                "sauce_associated": pair.token_out in agent_snap.associated_tokens,
+            },
+            "guardian_balances": {
+                "account_id": guardian_snap.account_id,
+                "hbar_tinybars": guardian_snap.hbar_tinybars,
+            },
+            "pool": pool_snap.model_dump(mode="json"),
+            "hcs_topic_id": cfg.hcs_audit_topic_id,
+            "hcs_messages": hcs_messages,
+        }
+
     @app.post("/api/v1/cycles/run")
-    async def run_cycle(body: RunCycleRequestDTO) -> dict[str, object]:
+    async def run_cycle(body: RunCycleRequestDTO) -> JSONResponse:
+        now_ts = orch.clock.now_utc().timestamp()
+        while cycle_timestamps and (now_ts - cycle_timestamps[0]) > 60.0:
+            cycle_timestamps.popleft()
+        if len(cycle_timestamps) >= cfg.max_cycles_per_minute:
+            err = ErrorResponseDTO(
+                error_code="RATE_LIMIT_EXCEEDED",
+                message=(
+                    f"Public demo rate limit reached ({cfg.max_cycles_per_minute} cycles/min). "
+                    "Wait briefly before triggering another live cycle."
+                ),
+            )
+            return JSONResponse(status_code=429, content=err.model_dump(mode="json"))
+        cycle_timestamps.append(now_ts)
+
         envelope = await orch.run_cycle(
             idempotency_key=body.idempotency_key,
             scenario_hint=body.scenario_hint,
             regime_override=body.regime_override,
         )
-        return envelope.model_dump(mode="json")
+        return JSONResponse(status_code=200, content=envelope.model_dump(mode="json"))
 
     @app.post("/api/v1/schedules/{schedule_id}/sign")
     async def sign_schedule(schedule_id: str, body: GuardianSignRequestDTO) -> dict[str, object]:
