@@ -93,16 +93,50 @@ def build_strategist_context_json(
     return json.dumps(payload, sort_keys=True)
 
 
+DEFAULT_FALLBACK_MODELS: tuple[str, ...] = ("gemini-2.5-flash-lite", "gemini-3.8-flash")
+TRANSIENT_ERROR_MARKERS: tuple[str, ...] = (
+    "503",
+    "429",
+    "UNAVAILABLE",
+    "RESOURCE_EXHAUSTED",
+    "high demand",
+    "temporarily",
+)
+
+
+def _is_transient_llm_error(exc: Exception) -> bool:
+    if isinstance(exc, TimeoutError):
+        return True
+    msg = str(exc)
+    return any(marker in msg for marker in TRANSIENT_ERROR_MARKERS)
+
+
 class GoogleAdkDeFiStrategist:
     """Live Google ADK strategist invoking Gemini with strict output_schema and zero tools."""
 
-    def __init__(self, *, model: str = "gemini-2.5-flash", timeout_seconds: float = 20.0) -> None:
+    def __init__(
+        self,
+        *,
+        model: str = "gemini-2.5-flash",
+        fallback_models: tuple[str, ...] = DEFAULT_FALLBACK_MODELS,
+        timeout_seconds: float = 18.0,
+        retry_delay_seconds: float = 0.5,
+    ) -> None:
         self.model = model
+        self.model_chain: tuple[str, ...] = (
+            model,
+            *(m for m in fallback_models if m != model),
+        )
         self.timeout_seconds = timeout_seconds
-        self.agent = LlmAgent(
+        self.retry_delay_seconds = retry_delay_seconds
+        self._instruction = load_strategist_prompt()
+        self.agent = self._build_agent(model)
+
+    def _build_agent(self, model_name: str) -> LlmAgent:
+        return LlmAgent(
             name="defi_strategist_agent",
-            model=model,
-            instruction=load_strategist_prompt(),
+            model=model_name,
+            instruction=self._instruction,
             tools=[],
             output_schema=StrategistOutputSchema,
             include_contents="none",
@@ -114,8 +148,9 @@ class GoogleAdkDeFiStrategist:
             ),
         )
 
-    async def _run_once(self, context_json: str) -> StrategistOutputSchema:
-        runner = InMemoryRunner(agent=self.agent, app_name="sentinel_desk")
+    async def _run_model(self, model_name: str, context_json: str) -> StrategistOutputSchema:
+        agent = self.agent if model_name == self.model else self._build_agent(model_name)
+        runner = InMemoryRunner(agent=agent, app_name="sentinel_desk")
         user_id = "sentinel-operator"
         session_id = f"cycle-{uuid.uuid4().hex[:12]}"
         await runner.session_service.create_session(
@@ -136,10 +171,30 @@ class GoogleAdkDeFiStrategist:
                     final_text = "".join(text_parts)
         if not final_text.strip():
             raise InfrastructureUnavailableError(
-                "Google ADK strategist returned empty output.",
+                f"Google ADK strategist ({model_name}) returned empty output.",
                 dependency="llm_strategist",
             )
         return StrategistOutputSchema.model_validate_json(final_text)
+
+    async def _run_with_fallback(self, context_json: str) -> StrategistOutputSchema:
+        last_exc: Exception | None = None
+        for idx, model_name in enumerate(self.model_chain):
+            try:
+                return await asyncio.wait_for(
+                    self._run_model(model_name, context_json),
+                    timeout=self.timeout_seconds,
+                )
+            except Exception as exc:
+                last_exc = exc
+                if _is_transient_llm_error(exc) and idx < len(self.model_chain) - 1:
+                    if self.retry_delay_seconds > 0:
+                        await asyncio.sleep(self.retry_delay_seconds)
+                    continue
+                raise
+        raise InfrastructureUnavailableError(
+            f"All pinned Gemini strategist models failed: {last_exc}",
+            dependency="llm_strategist",
+        ) from last_exc
 
     async def propose_trade(
         self,
@@ -162,10 +217,7 @@ class GoogleAdkDeFiStrategist:
             scenario_hint=scenario_hint,
         )
         try:
-            raw = await asyncio.wait_for(
-                self._run_once(context_json),
-                timeout=self.timeout_seconds,
-            )
+            raw = await self._run_with_fallback(context_json)
             action = TradeAction(raw.action.strip().upper())
             return TradeProposal(
                 action=action,

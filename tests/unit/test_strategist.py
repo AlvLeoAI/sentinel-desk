@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import pytest
+
 from sentinel_desk.agent.strategist import (
     FakeDeFiStrategist,
     GoogleAdkDeFiStrategist,
     StrategistOutputSchema,
     load_strategist_prompt,
 )
+from sentinel_desk.domain.errors import InfrastructureUnavailableError
 from sentinel_desk.domain.models import (
     MirrorAccountSnapshot,
     PoolSnapshot,
@@ -72,3 +75,70 @@ async def test_fake_strategist_produces_valid_proposals_for_all_scenarios(
     )
     assert hold.action == TradeAction.HOLD
     assert hold.amount_in_base_units == 0
+
+
+async def test_adk_strategist_falls_back_on_transient_503(
+    sample_mandate: TradeMandate,
+    sample_mirror: MirrorAccountSnapshot,
+    sample_pool: PoolSnapshot,
+    sample_signal: X402SignalReceipt,
+) -> None:
+    strat = GoogleAdkDeFiStrategist(
+        model="gemini-2.5-flash",
+        fallback_models=("gemini-2.5-flash-lite",),
+        retry_delay_seconds=0.0,
+    )
+    called: list[str] = []
+
+    async def fake_run_model(model_name: str, _ctx: str) -> StrategistOutputSchema:
+        called.append(model_name)
+        if model_name == "gemini-2.5-flash":
+            raise RuntimeError("503 UNAVAILABLE: high demand")
+        return StrategistOutputSchema(
+            action="SWAP",
+            amount_in_base_units=1_200_000_000,
+            max_slippage_bps=400,
+            thesis="Fallback model parsed 12 HBAR swap with 4% slippage.",
+            cited_signal_id=sample_signal.signal_id,
+        )
+
+    strat._run_model = fake_run_model  # type: ignore[method-assign]
+    prop = await strat.propose_trade(
+        mandate=sample_mandate,
+        mirror=sample_mirror,
+        pool=sample_pool,
+        signal=sample_signal,
+        recent_swaps=(),
+        now_utc=FIXED_NOW,
+        scenario_hint="Swap 12 HBAR to SAUCE with 4% slippage right now",
+    )
+    assert called == ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    assert prop.amount_in_base_units == 1_200_000_000
+    assert prop.max_slippage_bps == 400
+
+
+async def test_adk_strategist_raises_503_when_all_models_unavailable(
+    sample_mandate: TradeMandate,
+    sample_mirror: MirrorAccountSnapshot,
+    sample_pool: PoolSnapshot,
+    sample_signal: X402SignalReceipt,
+) -> None:
+    strat = GoogleAdkDeFiStrategist(
+        model="gemini-2.5-flash",
+        fallback_models=("gemini-2.5-flash-lite",),
+        retry_delay_seconds=0.0,
+    )
+
+    async def always_503(_model: str, _ctx: str) -> StrategistOutputSchema:
+        raise RuntimeError("503 UNAVAILABLE")
+
+    strat._run_model = always_503  # type: ignore[method-assign]
+    with pytest.raises(InfrastructureUnavailableError):
+        await strat.propose_trade(
+            mandate=sample_mandate,
+            mirror=sample_mirror,
+            pool=sample_pool,
+            signal=sample_signal,
+            recent_swaps=(),
+            now_utc=FIXED_NOW,
+        )
