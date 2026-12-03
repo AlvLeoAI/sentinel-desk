@@ -1,0 +1,237 @@
+"""FastAPI application factory, dependency wiring, and unified error mapping."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+from fastapi import FastAPI, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from sentinel_desk import __version__
+from sentinel_desk.adapters.hedera.execution import (
+    FakeDeFiExecutionAdapter,
+    LiveHederaDeFiExecutionAdapter,
+)
+from sentinel_desk.adapters.hedera.hcs_anchor import (
+    FakeHcsAnchorClient,
+    LiveTestnetHcsAnchorClient,
+)
+from sentinel_desk.adapters.hedera.mirror_node import FakeMirrorNodeClient, LiveMirrorNodeClient
+from sentinel_desk.adapters.hedera.saucerswap import FakeMarketOracle, LiveSaucerSwapOracle
+from sentinel_desk.adapters.x402.blocky402_client import Blocky402SignalClient
+from sentinel_desk.adapters.x402.signal_server import create_x402_signal_router
+from sentinel_desk.agent.strategist import FakeDeFiStrategist, GoogleAdkDeFiStrategist
+from sentinel_desk.api.schemas import (
+    ErrorResponseDTO,
+    GuardianSignRequestDTO,
+    RunCycleRequestDTO,
+)
+from sentinel_desk.config import (
+    SentinelSettings,
+    SystemClock,
+    build_default_mandate,
+    validate_startup_invariants,
+)
+from sentinel_desk.domain.errors import SentinelError
+from sentinel_desk.domain.models import ExecutionStatus
+from sentinel_desk.services.orchestrator import SentinelOrchestrator
+from sentinel_desk.storage.sqlite_ledger import SqliteLedgerRepository
+
+
+def _build_default_orchestrator(
+    settings: SentinelSettings,
+    app: FastAPI,
+) -> SentinelOrchestrator:
+    clock = SystemClock()
+    ledger = SqliteLedgerRepository(settings.db_path)
+
+    if settings.hedera_network == "testnet":
+        mirror_node: Any = LiveMirrorNodeClient(
+            settings.mirror_node_url,
+            max_lag_seconds=settings.mirror_node_max_lag_seconds,
+        )
+        market_oracle: Any = LiveSaucerSwapOracle(settings.saucerswap_api_url)
+        execution: Any = LiveHederaDeFiExecutionAdapter(
+            network=settings.hedera_network,
+            rpc_url=settings.hashio_rpc_url,
+            agent_account_id=settings.agent_account_id,
+            agent_private_key=settings.agent_private_key,
+            guardian_account_id=settings.guardian_account_id,
+            guardian_private_key=settings.guardian_private_key,
+        )
+        hcs_anchor: Any = LiveTestnetHcsAnchorClient(
+            network=settings.hedera_network,
+            topic_id=settings.hcs_audit_topic_id,
+            operator_account_id=settings.agent_account_id,
+            operator_private_key=settings.agent_private_key,
+        )
+    else:
+        mirror_node = FakeMirrorNodeClient()
+        market_oracle = FakeMarketOracle()
+        execution = FakeDeFiExecutionAdapter(guardian_account_id=settings.guardian_account_id)
+        hcs_anchor = FakeHcsAnchorClient(topic_id=settings.hcs_audit_topic_id)
+
+    # Use in-process ASGI transport when targeting our co-hosted /x402/signal endpoint
+    # to avoid self-HTTP deadlocks on single-worker Cloud Run / Railway containers.
+    use_asgi = settings.signal_oracle_url.startswith(
+        ("http://127.0.0.1", "http://localhost", "http://testserver")
+    )
+    x402_signal = Blocky402SignalClient(
+        signal_url=settings.signal_oracle_url,
+        facilitator_url=settings.blocky402_facilitator_url,
+        network=settings.hedera_network,
+        agent_account_id=settings.agent_account_id,
+        agent_private_key=settings.agent_private_key,
+        transport=httpx.ASGITransport(app=app) if use_asgi else None,
+    )
+
+    strategist: Any = (
+        GoogleAdkDeFiStrategist(model=settings.gemini_model)
+        if settings.llm_mode == "live"
+        else FakeDeFiStrategist()
+    )
+
+    return SentinelOrchestrator(
+        settings=settings,
+        clock=clock,
+        mirror_node=mirror_node,
+        market_oracle=market_oracle,
+        x402_signal=x402_signal,
+        strategist=strategist,
+        execution=execution,
+        hcs_anchor=hcs_anchor,
+        ledger=ledger,
+    )
+
+
+def create_app(
+    *,
+    settings: SentinelSettings | None = None,
+    orchestrator: SentinelOrchestrator | None = None,
+) -> FastAPI:
+    cfg = settings or SentinelSettings()
+    validate_startup_invariants(cfg)
+
+    app = FastAPI(
+        title="SentinelDesk API",
+        version=__version__,
+        description=(
+            "Autonomous Hedera DeFi trading desk with x402 market intelligence, "
+            "deterministic R1-R7 risk guardrails, HITL ScheduleCreate approvals, "
+            "and HCS-14 audit trails."
+        ),
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cfg.cors_origins_list(),
+        allow_credentials=False,
+        allow_methods=["GET", "POST"],
+        allow_headers=["*"],
+    )
+
+    x402_net = "hedera:testnet" if cfg.hedera_network == "testnet" else "mock:local"
+    app.include_router(
+        create_x402_signal_router(
+            network=x402_net,
+            price_tinybars=cfg.signal_price_tinybars,
+            pay_to_account_id=cfg.signal_recipient_account_id,
+            facilitator_url=cfg.blocky402_facilitator_url,
+        )
+    )
+
+    orch = orchestrator or _build_default_orchestrator(cfg, app)
+    app.state.settings = cfg
+    app.state.orchestrator = orch
+
+    @app.exception_handler(SentinelError)
+    async def handle_sentinel_error(_request: Request, exc: SentinelError) -> JSONResponse:
+        dto = ErrorResponseDTO(
+            execution_status=ExecutionStatus.ERROR,
+            error_code=exc.error_code,
+            message=exc.message,
+            dependency=exc.dependency,
+        )
+        return JSONResponse(status_code=exc.http_status, content=dto.model_dump(mode="json"))
+
+    @app.get("/health/live")
+    async def health_live() -> dict[str, str]:
+        return {"status": "ok", "service": "sentinel-desk", "version": __version__}
+
+    @app.get("/health/ready")
+    async def health_ready() -> dict[str, object]:
+        db_ok = orch.ledger.health_check()
+        return {
+            "status": "ready" if db_ok else "degraded",
+            "db_ok": db_ok,
+            "hedera_network": cfg.hedera_network,
+            "llm_mode": cfg.llm_mode,
+            "agent_account_id": cfg.agent_account_id,
+            "guardian_account_id": cfg.guardian_account_id,
+            "agent_uaid": cfg.agent_uaid(),
+            "hcs_audit_topic_id": cfg.hcs_audit_topic_id,
+            "pending_hcs_outbox": orch.ledger.pending_hcs_count(),
+        }
+
+    @app.get("/api/v1/mandate")
+    async def get_mandate() -> dict[str, object]:
+        now = orch.clock.now_utc()
+        mandate = build_default_mandate(cfg, now)
+        return {
+            "agent_uaid": cfg.agent_uaid(),
+            "hedera_network": cfg.hedera_network,
+            "llm_mode": cfg.llm_mode,
+            "hcs_topic_url": f"https://hashscan.io/testnet/topic/{cfg.hcs_audit_topic_id}",
+            "agent_hashscan_url": f"https://hashscan.io/testnet/account/{cfg.agent_account_id}",
+            "guardian_hashscan_url": (
+                f"https://hashscan.io/testnet/account/{cfg.guardian_account_id}"
+            ),
+            "mandate": mandate.model_dump(mode="json"),
+        }
+
+    @app.post("/api/v1/identity/publish")
+    async def publish_identity() -> dict[str, object]:
+        res = await orch.publish_agent_identity()
+        return {"agent_uaid": cfg.agent_uaid(), "hcs_anchor": res.model_dump(mode="json")}
+
+    @app.post("/api/v1/cycles/run")
+    async def run_cycle(body: RunCycleRequestDTO) -> dict[str, object]:
+        envelope = await orch.run_cycle(
+            idempotency_key=body.idempotency_key,
+            scenario_hint=body.scenario_hint,
+            regime_override=body.regime_override,
+        )
+        return envelope.model_dump(mode="json")
+
+    @app.post("/api/v1/schedules/{schedule_id}/sign")
+    async def sign_schedule(schedule_id: str, body: GuardianSignRequestDTO) -> dict[str, object]:
+        envelope = await orch.guardian_approve_schedule(
+            schedule_id=schedule_id,
+            guardian_pin=body.guardian_pin,
+        )
+        return envelope.model_dump(mode="json")
+
+    @app.get("/api/v1/cycles")
+    async def list_cycles(limit: int = Query(default=25, ge=1, le=100)) -> dict[str, object]:
+        records = orch.ledger.list_cycles(limit=limit)
+        return {
+            "count": len(records),
+            "cycles": [r.model_dump(mode="json") for r in records],
+        }
+
+    @app.get("/api/v1/cycles/{cycle_id}")
+    async def get_cycle(cycle_id: str) -> JSONResponse:
+        rec = orch.ledger.get_cycle(cycle_id)
+        if rec is None:
+            return JSONResponse(
+                status_code=404,
+                content=ErrorResponseDTO(
+                    error_code="CYCLE_NOT_FOUND",
+                    message=f"Cycle '{cycle_id}' not found.",
+                ).model_dump(mode="json"),
+            )
+        return JSONResponse(status_code=200, content=rec.model_dump(mode="json"))
+
+    return app

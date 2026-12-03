@@ -1,0 +1,106 @@
+"""End-to-end FastAPI integration tests covering health, x402, cycles, HITL sign, and 503."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from sentinel_desk.adapters.hedera.mirror_node import FakeMirrorNodeClient
+from sentinel_desk.api.app import create_app
+from sentinel_desk.config import SentinelSettings
+from sentinel_desk.domain.errors import InfrastructureUnavailableError
+
+
+def test_api_end_to_end_approved_refer_sign_and_declined(tmp_path: Path) -> None:
+    settings = SentinelSettings(
+        hedera_network="mock",
+        llm_mode="fake",
+        db_path=str(tmp_path / "api.sqlite3"),
+        signal_oracle_url="http://testserver/x402/signal",
+    )
+    app = create_app(settings=settings)
+    client = TestClient(app)
+
+    assert client.get("/health/live").status_code == 200
+    ready = client.get("/health/ready")
+    assert ready.status_code == 200
+    assert ready.json()["db_ok"] is True
+
+    # 1. Direct unauthenticated call to /x402/signal returns HTTP 402 + PAYMENT-REQUIRED header
+    unpaid = client.post(
+        "/x402/signal",
+        json={
+            "cycle_id": "probe-402",
+            "pool_id": "0.0.2656382",
+            "reserve_in_base_units": 7_535_306_521_903,
+            "reserve_out_base_units": 4_296_611_444_406,
+        },
+    )
+    assert unpaid.status_code == 402
+    assert "PAYMENT-REQUIRED" in unpaid.headers
+
+    # 2. Run APPROVED cycle (automatically settles x402 challenge in-process!)
+    approved = client.post(
+        "/api/v1/cycles/run",
+        json={"idempotency_key": "api-approved-1", "scenario_hint": "approved_dca"},
+    )
+    assert approved.status_code == 200
+    body = approved.json()
+    assert body["execution_status"] == "OK"
+    assert body["record"]["decision"]["verdict"] == "APPROVED"
+    assert body["record"]["state"] == "SETTLED"
+    assert body["record"]["x402_signal"]["payment_tx_id"].startswith("mock-x402-")
+
+    # 3. Run REFER cycle -> Guardian ScheduleSign
+    referred = client.post(
+        "/api/v1/cycles/run",
+        json={"idempotency_key": "api-refer-1", "scenario_hint": "refer_large"},
+    )
+    assert referred.status_code == 200
+    sched_id = referred.json()["record"]["schedule_result"]["schedule_id"]
+
+    bad_pin = client.post(
+        f"/api/v1/schedules/{sched_id}/sign",
+        json={"guardian_pin": "wrong"},
+    )
+    assert bad_pin.status_code == 403
+
+    good_sign = client.post(
+        f"/api/v1/schedules/{sched_id}/sign",
+        json={"guardian_pin": settings.demo_guardian_pin},
+    )
+    assert good_sign.status_code == 200
+    assert good_sign.json()["record"]["state"] == "SCHEDULE_EXECUTED"
+
+    # 4. Run DECLINED cycle
+    declined = client.post(
+        "/api/v1/cycles/run",
+        json={"idempotency_key": "api-declined-1", "scenario_hint": "decline_slippage"},
+    )
+    assert declined.status_code == 200
+    assert declined.json()["record"]["decision"]["verdict"] == "DECLINED"
+    assert declined.json()["record"]["state"] == "DECLINED"
+
+    # 5. Audit feed returns all 3 cycles
+    feed = client.get("/api/v1/cycles")
+    assert feed.status_code == 200
+    assert feed.json()["count"] == 3
+
+
+def test_api_maps_mirror_node_failure_to_http_503(tmp_path: Path) -> None:
+    settings = SentinelSettings(
+        hedera_network="mock",
+        llm_mode="fake",
+        db_path=str(tmp_path / "api_fail.sqlite3"),
+    )
+    app = create_app(settings=settings)
+    app.state.orchestrator.mirror_node = FakeMirrorNodeClient(
+        fail_with=InfrastructureUnavailableError("Mirror timeout", dependency="mirror_node")
+    )
+    client = TestClient(app)
+
+    resp = client.post("/api/v1/cycles/run", json={"idempotency_key": "api-fail-1"})
+    assert resp.status_code == 503
+    assert resp.json()["error_code"] == "SYSTEM_ERROR"
+    assert resp.json()["dependency"] == "mirror_node"
