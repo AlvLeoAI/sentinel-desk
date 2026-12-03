@@ -6,11 +6,26 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from sentinel_desk.adapters.x402.blocky402_client import Blocky402SignalClient
+from sentinel_desk.adapters.x402.blocky402_client import (
+    SECP256K1_HALF_N,
+    Blocky402SignalClient,
+    sign_ecdsa_low_s,
+)
 from sentinel_desk.adapters.x402.signal_server import create_x402_signal_router
 from sentinel_desk.domain.errors import InfrastructureUnavailableError
 from sentinel_desk.domain.models import MarketRegime, PoolSnapshot
 from tests.conftest import AGENT_ID, FIXED_NOW, GUARDIAN_ID
+
+
+def test_sign_ecdsa_low_s_always_normalizes_s_value() -> None:
+    from hiero_sdk_python import PrivateKey
+
+    key = PrivateKey.generate_ecdsa()
+    for i in range(40):
+        sig = sign_ecdsa_low_s(key._private_key, f"payload-{i}".encode())
+        assert len(sig) == 64
+        s_val = int.from_bytes(sig[32:], "big")
+        assert 1 <= s_val <= SECP256K1_HALF_N
 
 
 async def test_x402_mock_challenge_and_settlement_round_trip(sample_pool: PoolSnapshot) -> None:

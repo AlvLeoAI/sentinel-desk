@@ -8,7 +8,16 @@ from datetime import datetime
 from typing import Any
 
 import httpx
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import utils as asym_utils
+from eth_hash.auto import keccak
 from hiero_sdk_python import AccountId, TransactionId, TransferTransaction
+from hiero_sdk_python.hapi.services import (
+    basic_types_pb2,
+    transaction_contents_pb2,
+    transaction_pb2,
+)
 
 from sentinel_desk.adapters.hedera.hcs_anchor import (
     build_testnet_client,
@@ -26,6 +35,23 @@ from sentinel_desk.domain.models import (
     PoolSnapshot,
     X402SignalReceipt,
 )
+
+# Order n of secp256k1 curve; JS verifiers (@noble/curves / Blocky402) enforce low-S (s <= n // 2).
+SECP256K1_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+SECP256K1_HALF_N = SECP256K1_N // 2
+
+
+def sign_ecdsa_low_s(private_key_obj: Any, body_bytes: bytes) -> bytes:
+    """Sign Hedera transaction body with Keccak-256 and canonical low-S secp256k1 encoding."""
+    digest = keccak(body_bytes)
+    der_sig = private_key_obj.sign(
+        digest,
+        ec.ECDSA(asym_utils.Prehashed(hashes.SHA256())),
+    )
+    r, s = asym_utils.decode_dss_signature(der_sig)
+    if s > SECP256K1_HALF_N:
+        s = SECP256K1_N - s
+    return r.to_bytes(32, "big") + s.to_bytes(32, "big")
 
 
 def build_partial_signed_hedera_x402_tx_b64(
@@ -49,10 +75,27 @@ def build_partial_signed_hedera_x402_tx_b64(
             .add_hbar_transfer(payer_id, -amount_tinybars)
             .add_hbar_transfer(pay_to_id, amount_tinybars)
             .set_transaction_id(TransactionId.generate(fee_payer_id))
+            .set_node_account_id(AccountId(0, 0, 3))
             .freeze_with(client)
-            .sign(payer_key)
         )
-        return base64.b64encode(tx.to_bytes()).decode("ascii")
+        if payer_key.is_ed25519():
+            tx.sign(payer_key)
+            raw_bytes = tx.to_bytes()
+        else:
+            body_bytes = tx._transaction_body_bytes[tx.node_account_id]
+            sig = sign_ecdsa_low_s(payer_key._private_key, body_bytes)
+            pub = payer_key.public_key().to_bytes_raw()
+            sig_map = basic_types_pb2.SignatureMap(
+                sigPair=[basic_types_pb2.SignaturePair(pubKeyPrefix=pub, ECDSA_secp256k1=sig)]
+            )
+            signed_tx = transaction_contents_pb2.SignedTransaction(
+                bodyBytes=body_bytes,
+                sigMap=sig_map,
+            )
+            raw_bytes = transaction_pb2.Transaction(
+                signedTransactionBytes=signed_tx.SerializeToString()
+            ).SerializeToString()
+        return base64.b64encode(raw_bytes).decode("ascii")
     finally:
         client.close()
 
