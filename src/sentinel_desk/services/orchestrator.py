@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -483,6 +484,11 @@ class SentinelOrchestrator:
             now_utc=now_utc,
         )
 
+        # Allow scheduled Vault -> Agent tranche transfer to finalize on Hedera consensus
+        # before the low-float Agent sub-account submits the Tier-2 SaucerSwap EVM tx.
+        if self.settings.hedera_network == "testnet":
+            await asyncio.sleep(3.0)
+
         # Once Guardian signs & releases tranche on-chain, execute the authorized swap
         deadline = int(now_utc.timestamp()) + 300
         swap_res = await self.execution.execute_swap(
@@ -503,6 +509,7 @@ class SentinelOrchestrator:
             agent_uaid=record.agent_uaid,
             payload={
                 "event": "GUARDIAN_SCHEDULE_EXECUTED",
+                "mandate_hash": record.mandate_hash[:16],
                 "schedule_id": schedule_id,
                 "guardian_sign_tx": sign_res.sign_transaction_id,
                 "swap_tx": swap_res.tx_hash,
