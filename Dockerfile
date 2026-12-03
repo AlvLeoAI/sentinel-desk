@@ -16,6 +16,7 @@ RUN pip install --no-cache-dir uv==0.11.7 \
     && chown -R sentinel:sentinel /app /tmp/sentinel_desk
 
 COPY --chown=sentinel:sentinel pyproject.toml uv.lock README.md ./
+COPY --chown=sentinel:sentinel .streamlit ./.streamlit
 COPY --chown=sentinel:sentinel src ./src
 COPY --chown=sentinel:sentinel ui ./ui
 COPY --chown=sentinel:sentinel scripts/entrypoint.sh ./scripts/entrypoint.sh
