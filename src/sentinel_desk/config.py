@@ -60,8 +60,8 @@ class SentinelSettings(BaseSettings):
     signal_recipient_account_id: str = "0.0.7000002"
     signal_price_tinybars: int = Field(default=1_000_000, ge=1)  # 0.01 HBAR
 
-    # Google ADK / Gemini
-    gemini_model: str = "gemini-2.5-flash"
+    # Google ADK / Gemini (3.5 Flash-Lite primary, 3.6/3.8 Flash fallback chain)
+    gemini_model: str = "gemini-3.5-flash-lite"
 
     # Persistence & demo controls
     db_path: str = "./data/sentinel_desk.sqlite3"

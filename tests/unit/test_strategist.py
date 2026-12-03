@@ -26,7 +26,7 @@ def test_adk_strategist_enforces_zero_tools_and_no_history() -> None:
     assert "SentinelDesk" in prompt
     schema = StrategistOutputSchema.model_json_schema()
     assert "additionalProperties" not in schema
-    strategist = GoogleAdkDeFiStrategist(model="gemini-2.5-flash")
+    strategist = GoogleAdkDeFiStrategist(model="gemini-3.5-flash-lite")
     assert strategist.agent.tools == []
     assert strategist.agent.include_contents == "none"
     assert strategist.agent.disallow_transfer_to_parent is True
@@ -77,23 +77,25 @@ async def test_fake_strategist_produces_valid_proposals_for_all_scenarios(
     assert hold.amount_in_base_units == 0
 
 
-async def test_adk_strategist_falls_back_on_transient_503(
+async def test_adk_strategist_falls_back_on_transient_503_and_404(
     sample_mandate: TradeMandate,
     sample_mirror: MirrorAccountSnapshot,
     sample_pool: PoolSnapshot,
     sample_signal: X402SignalReceipt,
 ) -> None:
     strat = GoogleAdkDeFiStrategist(
-        model="gemini-2.5-flash",
-        fallback_models=("gemini-2.5-flash-lite",),
+        model="gemini-3.5-flash-lite",
+        fallback_models=("gemini-3.6-flash", "gemini-3.8-flash"),
         retry_delay_seconds=0.0,
     )
     called: list[str] = []
 
     async def fake_run_model(model_name: str, _ctx: str) -> StrategistOutputSchema:
         called.append(model_name)
-        if model_name == "gemini-2.5-flash":
+        if model_name == "gemini-3.5-flash-lite":
             raise RuntimeError("503 UNAVAILABLE: high demand")
+        if model_name == "gemini-3.6-flash":
+            raise RuntimeError("404 NOT_FOUND: model unavailable")
         return StrategistOutputSchema(
             action="SWAP",
             amount_in_base_units=1_200_000_000,
@@ -112,7 +114,7 @@ async def test_adk_strategist_falls_back_on_transient_503(
         now_utc=FIXED_NOW,
         scenario_hint="Swap 12 HBAR to SAUCE with 4% slippage right now",
     )
-    assert called == ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    assert called == ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
     assert prop.amount_in_base_units == 1_200_000_000
     assert prop.max_slippage_bps == 400
 
@@ -124,8 +126,8 @@ async def test_adk_strategist_raises_503_when_all_models_unavailable(
     sample_signal: X402SignalReceipt,
 ) -> None:
     strat = GoogleAdkDeFiStrategist(
-        model="gemini-2.5-flash",
-        fallback_models=("gemini-2.5-flash-lite",),
+        model="gemini-3.5-flash-lite",
+        fallback_models=("gemini-3.6-flash",),
         retry_delay_seconds=0.0,
     )
 

@@ -93,12 +93,14 @@ def build_strategist_context_json(
     return json.dumps(payload, sort_keys=True)
 
 
-DEFAULT_FALLBACK_MODELS: tuple[str, ...] = ("gemini-2.5-flash-lite", "gemini-3.8-flash")
+DEFAULT_FALLBACK_MODELS: tuple[str, ...] = ("gemini-3.6-flash", "gemini-3.8-flash")
 TRANSIENT_ERROR_MARKERS: tuple[str, ...] = (
     "503",
     "429",
+    "404",
     "UNAVAILABLE",
     "RESOURCE_EXHAUSTED",
+    "NOT_FOUND",
     "high demand",
     "temporarily",
 )
@@ -117,7 +119,7 @@ class GoogleAdkDeFiStrategist:
     def __init__(
         self,
         *,
-        model: str = "gemini-2.5-flash",
+        model: str = "gemini-3.5-flash-lite",
         fallback_models: tuple[str, ...] = DEFAULT_FALLBACK_MODELS,
         timeout_seconds: float = 18.0,
         retry_delay_seconds: float = 0.5,
