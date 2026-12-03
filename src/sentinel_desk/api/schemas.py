@@ -11,7 +11,7 @@ class RunCycleRequestDTO(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     idempotency_key: Identifier | None = None
-    scenario_hint: str | None = Field(default=None, max_length=64)
+    scenario_hint: str | None = Field(default=None, max_length=400)
     regime_override: MarketRegime | None = None
 
 
