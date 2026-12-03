@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Verify lockfile and install dependencies
+        run: uv sync --locked
+      - name: Lint with Ruff
+        run: uv run --offline --no-sync ruff check src/ tests/ ui/ scripts/
+      - name: Strict type-check pure domain core
+        run: uv run --offline --no-sync mypy
+      - name: Run offline unit, isolation, and API integration tests
+        run: uv run --offline --no-sync pytest -v
