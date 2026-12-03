@@ -138,3 +138,80 @@ def test_api_live_telemetry_and_rate_limiter(tmp_path: Path) -> None:
     )
     assert g_limited.status_code == 429
     assert g_limited.json()["error_code"] == "RATE_LIMIT_EXCEEDED"
+
+
+def test_api_dry_run_open_live_pin_gated_and_hcs_hydration(tmp_path: Path) -> None:
+    settings = SentinelSettings(
+        hedera_network="mock",
+        llm_mode="fake",
+        db_path=str(tmp_path / "api_dry.sqlite3"),
+        signal_oracle_url="http://testserver/x402/signal",
+        demo_live_pin="secret-judge-pin",
+    )
+    app = create_app(settings=settings)
+
+    # Inject a simulated historical HCS message into FakeMirrorNodeClient
+    async def fake_topic_messages(_topic_id: str, *, limit: int = 10):
+        _ = limit
+        return [
+            {
+                "sequence_number": 5,
+                "consensus_timestamp": "1796331698.053599011",
+                "running_hash": "abc",
+                "payload": {
+                    "p": "sentinel-desk-audit-v1",
+                    "cycle_id": "cyc-historical-hcs",
+                    "verdict": "APPROVED",
+                    "primary_rule": None,
+                    "state": "SETTLED",
+                    "amount_in": 200_000_000,
+                    "min_out": 110_000_000,
+                    "mandate_hash": "deadbeef12345678",
+                    "proposal_hash": "cafebabe12345678",
+                    "regime": "NORMAL",
+                    "x402_tx": "0.0.7162784@1796331686.000000000",
+                    "swap_tx": "0x" + "aa" * 32,
+                    "schedule_id": None,
+                    "rules": [],
+                },
+            }
+        ]
+
+    app.state.orchestrator.mirror_node.fetch_topic_messages = fake_topic_messages
+    client = TestClient(app)
+
+    # 1. Cold-start ledger hydrates from HCS immediately (never blank 0!)
+    feed = client.get("/api/v1/cycles")
+    assert feed.status_code == 200
+    assert feed.json()["count"] == 1
+    assert feed.json()["hcs_hydrated_count"] == 1
+    assert feed.json()["hcs_hydrated_cycles"][0]["cycle_id"] == "cyc-historical-hcs"
+
+    # 2. Dry-run succeeds with NO PIN and spends 0 tinybars
+    dry = client.post(
+        "/api/v1/cycles/run",
+        json={"scenario_hint": "approved_dca", "dry_run": True},
+    )
+    assert dry.status_code == 200
+    assert "DRY_RUN_NO_ONCHAIN_SPEND" in dry.json()["warnings"]
+    assert dry.json()["record"]["x402_signal"]["payment_amount_tinybars"] == 0
+
+    # 3. Live run without PIN is blocked with 403
+    blocked = client.post(
+        "/api/v1/cycles/run",
+        json={"scenario_hint": "approved_dca", "dry_run": False},
+    )
+    assert blocked.status_code == 403
+
+    # 4. Live run with correct operator PIN succeeds
+    allowed = client.post(
+        "/api/v1/cycles/run",
+        json={
+            "idempotency_key": "live-pin-ok",
+            "scenario_hint": "approved_dca",
+            "dry_run": False,
+            "operator_pin": "secret-judge-pin",
+        },
+    )
+    assert allowed.status_code == 200
+    assert allowed.json()["record"]["state"] == "SETTLED"

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from collections import deque
-from typing import Any
+from datetime import timedelta
+from typing import Annotated, Any
 
 import httpx
-from fastapi import FastAPI, Query, Request
+from fastapi import Body, FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -27,6 +28,7 @@ from sentinel_desk.agent.strategist import FakeDeFiStrategist, GoogleAdkDeFiStra
 from sentinel_desk.api.schemas import (
     ErrorResponseDTO,
     GuardianSignRequestDTO,
+    PublishIdentityRequestDTO,
     RunCycleRequestDTO,
 )
 from sentinel_desk.config import (
@@ -36,7 +38,7 @@ from sentinel_desk.config import (
     validate_startup_invariants,
 )
 from sentinel_desk.domain.errors import SentinelError
-from sentinel_desk.domain.models import ExecutionStatus
+from sentinel_desk.domain.models import ExecutionStatus, sha256_digest
 from sentinel_desk.services.orchestrator import SentinelOrchestrator
 from sentinel_desk.storage.sqlite_ledger import SqliteLedgerRepository
 
@@ -198,24 +200,38 @@ def create_app(
     async def get_mandate() -> dict[str, object]:
         now = orch.clock.now_utc()
         mandate = build_default_mandate(cfg, now)
+        pair = mandate.allowed_pairs[0]
         return {
             "agent_uaid": cfg.agent_uaid(),
+            "mandate_hash": sha256_digest(mandate),
             "hedera_network": cfg.hedera_network,
             "llm_mode": cfg.llm_mode,
+            "live_pin_required": bool(cfg.demo_live_pin),
+            "signal_vendor_account_id": cfg.signal_recipient_account_id,
             "hcs_topic_url": f"https://hashscan.io/testnet/topic/{cfg.hcs_audit_topic_id}",
             "agent_hashscan_url": f"https://hashscan.io/testnet/account/{cfg.agent_account_id}",
             "guardian_hashscan_url": (
                 f"https://hashscan.io/testnet/account/{cfg.guardian_account_id}"
             ),
+            "signal_vendor_hashscan_url": (
+                f"https://hashscan.io/testnet/account/{cfg.signal_recipient_account_id}"
+            ),
+            "router_hashscan_url": f"https://hashscan.io/testnet/contract/{pair.router_id}",
+            "pool_hashscan_url": f"https://hashscan.io/testnet/contract/{pair.pool_id}",
+            "whbar_hashscan_url": f"https://hashscan.io/testnet/token/{pair.token_in}",
+            "sauce_hashscan_url": f"https://hashscan.io/testnet/token/{pair.token_out}",
             "mandate": mandate.model_dump(mode="json"),
         }
 
     @app.post("/api/v1/identity/publish")
-    async def publish_identity() -> JSONResponse:
+    async def publish_identity(
+        body: Annotated[PublishIdentityRequestDTO | None, Body()] = None,
+    ) -> JSONResponse:
         limited = _check_rate_limit(guardian_timestamps, cfg.max_cycles_per_minute)
         if limited is not None:
             return limited
-        res = await orch.publish_agent_identity()
+        pin = body.operator_pin if body else None
+        res = await orch.publish_agent_identity(operator_pin=pin)
         return JSONResponse(
             status_code=200,
             content={"agent_uaid": cfg.agent_uaid(), "hcs_anchor": res.model_dump(mode="json")},
@@ -278,6 +294,8 @@ def create_app(
             idempotency_key=body.idempotency_key,
             scenario_hint=body.scenario_hint,
             regime_override=body.regime_override,
+            dry_run=body.dry_run,
+            operator_pin=body.operator_pin,
         )
         return JSONResponse(status_code=200, content=envelope.model_dump(mode="json"))
 
@@ -295,10 +313,29 @@ def create_app(
 
     @app.get("/api/v1/cycles")
     async def list_cycles(limit: int = Query(default=25, ge=1, le=100)) -> dict[str, object]:
-        records = orch.ledger.list_cycles(limit=limit)
+        now = orch.clock.now_utc()
+        mandate = build_default_mandate(cfg, now)
+        pair = mandate.allowed_pairs[0]
+        local_records = orch.ledger.list_cycles(limit=limit)
+        local_ids = {r.cycle_id for r in local_records}
+        hcs_hydrated = [
+            rec
+            for rec in await orch.fetch_hydrated_hcs_records(limit=limit)
+            if rec["cycle_id"] not in local_ids
+        ]
+        window_start = now - timedelta(seconds=mandate.rolling_window_seconds)
+        merged_swaps = await orch.list_merged_recent_swaps(
+            token_in=pair.token_in,
+            since_utc=window_start,
+        )
+        rolling_spend = sum(s.amount_in_base_units for s in merged_swaps)
         return {
-            "count": len(records),
-            "cycles": [r.model_dump(mode="json") for r in records],
+            "count": len(local_records) + len(hcs_hydrated),
+            "local_count": len(local_records),
+            "hcs_hydrated_count": len(hcs_hydrated),
+            "rolling_24h_spend_tinybars": rolling_spend,
+            "cycles": [r.model_dump(mode="json") for r in local_records],
+            "hcs_hydrated_cycles": hcs_hydrated,
         }
 
     @app.get("/api/v1/cycles/{cycle_id}")

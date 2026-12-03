@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
+from sentinel_desk.adapters.x402.signal_server import SignalRequestDTO, compute_market_signal
 from sentinel_desk.config import SentinelSettings, build_default_mandate
 from sentinel_desk.domain.errors import ScheduleApprovalError
 from sentinel_desk.domain.guardrails import evaluate_trade_proposal
@@ -13,9 +15,11 @@ from sentinel_desk.domain.models import (
     ExecutionStatus,
     FrozenModel,
     HederaEntityId,
+    HistoricalSwap,
     Identifier,
     MarketRegime,
     Verdict,
+    X402SignalReceipt,
     canonical_json,
     sha256_digest,
 )
@@ -66,8 +70,14 @@ class SentinelOrchestrator:
         self.hcs_anchor = hcs_anchor
         self.ledger = ledger
 
-    async def publish_agent_identity(self) -> HcsAnchorResult:
+    async def publish_agent_identity(
+        self,
+        *,
+        operator_pin: str | None = None,
+    ) -> HcsAnchorResult:
         """Anchor the HCS-14 Universal Agent ID & Mandate Manifest onto the HCS Audit Topic."""
+        if self.settings.demo_live_pin and operator_pin != self.settings.demo_live_pin:
+            raise ScheduleApprovalError("Operator PIN required to publish HCS-14 identity.")
         now_utc = self.clock.now_utc()
         mandate = build_default_mandate(self.settings, now_utc)
         net = "hedera:testnet" if self.settings.hedera_network == "testnet" else "mock:local"
@@ -83,13 +93,131 @@ class SentinelOrchestrator:
         )
         return await self.hcs_anchor.publish_identity_manifest(manifest)
 
+    async def fetch_hydrated_hcs_records(self, *, limit: int = 25) -> list[dict[str, Any]]:
+        """Reconstruct audited cycle summaries from Mirror Node HCS messages for cold-start UI."""
+        if not hasattr(self.mirror_node, "fetch_topic_messages"):
+            return []
+        raw_msgs = await self.mirror_node.fetch_topic_messages(
+            self.settings.hcs_audit_topic_id,
+            limit=limit,
+        )
+        by_cycle: dict[str, dict[str, Any]] = {}
+        # Process oldest -> newest so GUARDIAN_SCHEDULE_EXECUTED updates earlier REFER entry
+        for msg in reversed(raw_msgs):
+            payload = msg.get("payload")
+            if not isinstance(payload, dict):
+                continue
+            if payload.get("p") != "sentinel-desk-audit-v1":
+                continue
+            cid = str(payload.get("cycle_id") or "")
+            if not cid:
+                continue
+            ts_raw = str(msg.get("consensus_timestamp") or "")
+            iso_ts = ""
+            if ts_raw and "." in ts_raw:
+                try:
+                    iso_ts = datetime.fromtimestamp(int(ts_raw.split(".")[0]), tz=UTC).isoformat()
+                except ValueError:
+                    iso_ts = ts_raw
+
+            if payload.get("event") == "GUARDIAN_SCHEDULE_EXECUTED" and cid in by_cycle:
+                by_cycle[cid]["state"] = payload.get("state", "SCHEDULE_EXECUTED")
+                by_cycle[cid]["guardian_sign_tx"] = payload.get("guardian_sign_tx")
+                by_cycle[cid]["swap_tx"] = payload.get("swap_tx")
+                by_cycle[cid]["hcs_sequence_number"] = msg.get("sequence_number")
+                by_cycle[cid]["consensus_timestamp_utc"] = iso_ts or by_cycle[cid].get(
+                    "consensus_timestamp_utc", ""
+                )
+                continue
+
+            rules = list(payload.get("rules") or [])
+            primary_rule = payload.get("primary_rule")
+            if primary_rule is None and rules:
+                primary_rule = rules[0]
+            by_cycle[cid] = {
+                "source": "hcs_mirror",
+                "cycle_id": cid,
+                "verdict": payload.get("verdict", "UNKNOWN"),
+                "primary_rule": primary_rule,
+                "rules": rules,
+                "state": payload.get("state", "UNKNOWN"),
+                "amount_in_base_units": int(payload.get("amount_in") or 0),
+                "min_amount_out_base_units": int(payload.get("min_out") or 0),
+                "mandate_hash": payload.get("mandate_hash", ""),
+                "proposal_hash": payload.get("proposal_hash", ""),
+                "regime": payload.get("regime", "NORMAL"),
+                "x402_tx": payload.get("x402_tx"),
+                "swap_tx": payload.get("swap_tx"),
+                "schedule_id": payload.get("schedule_id"),
+                "guardian_sign_tx": None,
+                "hcs_sequence_number": msg.get("sequence_number"),
+                "consensus_timestamp_utc": iso_ts,
+                "hcs_topic_id": self.settings.hcs_audit_topic_id,
+            }
+
+        items = list(by_cycle.values())
+        items.sort(key=lambda r: int(r.get("hcs_sequence_number") or 0), reverse=True)
+        return items
+
+    async def list_merged_recent_swaps(
+        self,
+        *,
+        token_in: HederaEntityId,
+        since_utc: datetime,
+    ) -> tuple[HistoricalSwap, ...]:
+        """Merge SQLite WAL swaps with HCS Mirror Node history so cold starts preserve R5/R6."""
+        local_swaps = list(
+            self.ledger.list_recent_swaps(token_in=token_in, since_utc=since_utc)
+        )
+        seen = {s.cycle_id for s in local_swaps}
+        hcs_records = await self.fetch_hydrated_hcs_records(limit=25)
+        for item in hcs_records:
+            cid = str(item.get("cycle_id") or "")
+            if not cid or cid in seen:
+                continue
+            verdict_raw = str(item.get("verdict") or "")
+            if verdict_raw not in (Verdict.APPROVED.value, Verdict.REFER.value):
+                continue
+            amt = int(item.get("amount_in_base_units") or 0)
+            ts_str = str(item.get("consensus_timestamp_utc") or "")
+            if amt <= 0 or not ts_str:
+                continue
+            try:
+                executed_at = datetime.fromisoformat(ts_str)
+            except ValueError:
+                continue
+            if executed_at >= since_utc:
+                seen.add(cid)
+                local_swaps.append(
+                    HistoricalSwap(
+                        cycle_id=cid,
+                        token_in=token_in,
+                        amount_in_base_units=amt,
+                        executed_at=executed_at,
+                        verdict=Verdict(verdict_raw),
+                    )
+                )
+        return tuple(local_swaps)
+
     async def run_cycle(
         self,
         *,
         idempotency_key: Identifier | None = None,
         scenario_hint: str | None = None,
         regime_override: MarketRegime | None = None,
+        dry_run: bool = False,
+        operator_pin: str | None = None,
     ) -> CycleRunEnvelope:
+        if (
+            not dry_run
+            and self.settings.demo_live_pin
+            and operator_pin != self.settings.demo_live_pin
+        ):
+            raise ScheduleApprovalError(
+                "Live on-chain execution requires the Operator PIN "
+                "(or switch to Dry-Run Simulation mode for zero-spend testing)."
+            )
+
         now_utc = self.clock.now_utc()
         idem_key = idempotency_key or f"cycle-{uuid.uuid4().hex[:12]}"
         req_hash = sha256_digest(
@@ -97,35 +225,41 @@ class SentinelOrchestrator:
                 "idempotency_key": idem_key,
                 "scenario_hint": scenario_hint,
                 "regime_override": regime_override.value if regime_override else None,
+                "dry_run": dry_run,
             }
         )
 
         # Idempotent replay check before running any external I/O
-        existing = self.ledger.get_by_idempotency_key(idem_key)
-        if existing is not None:
-            # Verify payload matches original reservation (raises 409 on mismatch)
-            self.ledger.reserve_cycle(
-                cycle_id=existing.cycle_id,
-                idempotency_key=idem_key,
-                request_hash=req_hash,
-                token_in=existing.proposal.token_in,
-                amount_in_base_units=existing.proposal.amount_in_base_units,
-                now_utc=now_utc,
-            )
-            return CycleRunEnvelope(
-                execution_status=ExecutionStatus.OK,
-                warnings=("IDEMPOTENT_REPLAY",),
-                record=existing,
-            )
+        if not dry_run:
+            existing = self.ledger.get_by_idempotency_key(idem_key)
+            if existing is not None:
+                self.ledger.reserve_cycle(
+                    cycle_id=existing.cycle_id,
+                    idempotency_key=idem_key,
+                    request_hash=req_hash,
+                    token_in=existing.proposal.token_in,
+                    amount_in_base_units=existing.proposal.amount_in_base_units,
+                    now_utc=now_utc,
+                )
+                return CycleRunEnvelope(
+                    execution_status=ExecutionStatus.OK,
+                    warnings=("IDEMPOTENT_REPLAY",),
+                    record=existing,
+                )
 
         cycle_id = f"cyc-{uuid.uuid4().hex[:12]}"
         mandate = build_default_mandate(self.settings, now_utc)
         pair = mandate.allowed_pairs[0]
 
-        # 1. Read live Hedera Mirror Node + SaucerSwap Pool state
+        # 1. Read live Hedera Mirror Node (Agent + Guardian Vault) + SaucerSwap Pool state
         mirror = await self.mirror_node.fetch_account_snapshot(
             mandate.agent_account_id,
             expected_tokens=(pair.token_in, pair.token_out),
+            now_utc=now_utc,
+        )
+        guardian_snap = await self.mirror_node.fetch_account_snapshot(
+            mandate.guardian_account_id,
+            expected_tokens=(pair.token_in,),
             now_utc=now_utc,
         )
         pool = await self.market_oracle.fetch_pool_snapshot(
@@ -136,21 +270,43 @@ class SentinelOrchestrator:
             now_utc,
         )
 
-        # 2. Pay for live market-regime intelligence via x402 (Blocky402)
-        if regime_override is not None and hasattr(self.x402_signal, "regime_override"):
-            self.x402_signal.regime_override = regime_override  # type: ignore[attr-defined]
-        elif regime_override is not None and hasattr(self.x402_signal, "regime"):
-            self.x402_signal.regime = regime_override  # type: ignore[attr-defined]
+        # 2. Acquire market-regime signal (live x402 via Blocky402 OR zero-spend dry-run)
+        if dry_run:
+            sig_dto = SignalRequestDTO(
+                cycle_id=cycle_id,
+                pool_id=pool.pool_id,
+                reserve_in_base_units=pool.reserve_in_base_units,
+                reserve_out_base_units=pool.reserve_out_base_units,
+                regime_override=regime_override,
+            )
+            computed = compute_market_signal(sig_dto)
+            signal = X402SignalReceipt(
+                signal_id=computed["signal_id"],
+                provider_url=self.settings.signal_oracle_url,
+                regime=MarketRegime(computed["regime"]),
+                volatility_bps=int(computed["volatility_bps"]),
+                recommended_bias=computed["recommended_bias"],
+                summary=computed["summary"],
+                payment_network="mock:local",
+                payment_amount_tinybars=0,
+                payment_tx_id="dry-run-no-x402-spend",
+                facilitator_url=self.settings.blocky402_facilitator_url,
+                received_at=now_utc,
+            )
+        else:
+            if regime_override is not None and hasattr(self.x402_signal, "regime_override"):
+                self.x402_signal.regime_override = regime_override  # type: ignore[attr-defined]
+            elif regime_override is not None and hasattr(self.x402_signal, "regime"):
+                self.x402_signal.regime = regime_override  # type: ignore[attr-defined]
+            signal = await self.x402_signal.purchase_market_signal(
+                pool=pool,
+                cycle_id=cycle_id,
+                now_utc=now_utc,
+            )
 
-        signal = await self.x402_signal.purchase_market_signal(
-            pool=pool,
-            cycle_id=cycle_id,
-            now_utc=now_utc,
-        )
-
-        # 3. Load rolling-window history & ask proposal-only ADK Strategist
+        # 3. Load rolling-window history (SQLite + HCS hydrated) & ask ADK Strategist
         window_start = now_utc - timedelta(seconds=mandate.rolling_window_seconds)
-        recent_swaps = self.ledger.list_recent_swaps(
+        recent_swaps = await self.list_merged_recent_swaps(
             token_in=pair.token_in,
             since_utc=window_start,
         )
@@ -173,7 +329,36 @@ class SentinelOrchestrator:
             proposal=proposal,
             recent_swaps=recent_swaps,
             now_utc=now_utc,
+            guardian_hbar_tinybars=guardian_snap.hbar_tinybars,
         )
+
+        if dry_run:
+            state = (
+                CycleState.DECLINED
+                if decision.verdict == Verdict.DECLINED
+                else CycleState.HOLD_RECORDED
+                if decision.is_hold
+                else CycleState.PROPOSED
+            )
+            record = CycleAuditRecord(
+                cycle_id=cycle_id,
+                idempotency_key=idem_key,
+                agent_uaid=self.settings.agent_uaid(),
+                state=state,
+                mandate_id=mandate.mandate_id,
+                mandate_hash=decision.mandate_hash,
+                mirror_snapshot=mirror,
+                pool_snapshot=pool,
+                x402_signal=signal,
+                proposal=proposal,
+                decision=decision,
+                created_at=now_utc,
+            )
+            return CycleRunEnvelope(
+                execution_status=ExecutionStatus.OK,
+                warnings=("DRY_RUN_NO_ONCHAIN_SPEND",),
+                record=record,
+            )
 
         # 5. Persist-before-dispatch atomic reservation
         self.ledger.reserve_cycle(
@@ -220,6 +405,7 @@ class SentinelOrchestrator:
         # 7. Anchor compact decision trace onto Hedera Consensus Service (HCS)
         audit_payload: dict[str, object] = {
             "verdict": decision.verdict.value,
+            "primary_rule": decision.primary_rule.value if decision.primary_rule else None,
             "state": state.value,
             "mandate_hash": decision.mandate_hash[:16],
             "proposal_hash": decision.proposal_hash[:16],

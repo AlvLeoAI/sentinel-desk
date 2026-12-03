@@ -13,6 +13,14 @@ class RunCycleRequestDTO(BaseModel):
     idempotency_key: Identifier | None = None
     scenario_hint: str | None = Field(default=None, max_length=400)
     regime_override: MarketRegime | None = None
+    dry_run: bool = False
+    operator_pin: str | None = Field(default=None, max_length=128)
+
+
+class PublishIdentityRequestDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operator_pin: str | None = Field(default=None, max_length=128)
 
 
 class GuardianSignRequestDTO(BaseModel):
