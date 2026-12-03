@@ -467,7 +467,7 @@ def main() -> None:
                 f"(max `{prop['max_slippage_bps']} bps`)  \n"
                 f"**Expected / Min Out:** `{_fmt_sauce(exp_out)}` / "
                 f"`{_fmt_sauce(dec['min_amount_out_base_units'])}`  \n"
-                f"**Computed Price Impact:** `{impact_str}` _(excl. 30 bps V1 LP fee)_  \n"
+                f"**Computed Price Impact:** `{impact_str}` _(incl. 30 bps V1 LP fee)_  \n"
                 f"**Thesis:** *{prop['thesis']}*"
             )
             if rec.get("swap_result"):
