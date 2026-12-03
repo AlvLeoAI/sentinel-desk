@@ -11,7 +11,7 @@ from pathlib import Path
 from google.adk.agents import LlmAgent
 from google.adk.runners import InMemoryRunner
 from google.genai import types
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
 from sentinel_desk.domain.errors import InfrastructureUnavailableError
 from sentinel_desk.domain.models import (
@@ -29,9 +29,11 @@ PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / "defi_strategist.v1.
 
 
 class StrategistOutputSchema(BaseModel):
-    """Strict schema returned by Google ADK LlmAgent before domain conversion."""
+    """Gemini response_schema wire model (strict domain validation happens in TradeProposal).
 
-    model_config = ConfigDict(extra="forbid")
+    Note: Omit extra='forbid' here because Pydantic emits 'additionalProperties: false',
+    which Gemini's OpenAPI generation_config.response_schema rejects with 400 INVALID_ARGUMENT.
+    """
 
     action: str = Field(description="Either 'SWAP' or 'HOLD'")
     amount_in_base_units: int = Field(

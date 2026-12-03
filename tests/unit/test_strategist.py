@@ -5,6 +5,7 @@ from __future__ import annotations
 from sentinel_desk.agent.strategist import (
     FakeDeFiStrategist,
     GoogleAdkDeFiStrategist,
+    StrategistOutputSchema,
     load_strategist_prompt,
 )
 from sentinel_desk.domain.models import (
@@ -20,6 +21,8 @@ from tests.conftest import FIXED_NOW
 def test_adk_strategist_enforces_zero_tools_and_no_history() -> None:
     prompt = load_strategist_prompt()
     assert "SentinelDesk" in prompt
+    schema = StrategistOutputSchema.model_json_schema()
+    assert "additionalProperties" not in schema
     strategist = GoogleAdkDeFiStrategist(model="gemini-2.5-flash")
     assert strategist.agent.tools == []
     assert strategist.agent.include_contents == "none"
