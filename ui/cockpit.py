@@ -28,7 +28,7 @@ def _api_get(path: str, *, timeout: float = 20.0) -> dict[str, Any]:
 
 
 def _api_post(path: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    resp = httpx.post(f"{API_BASE_URL}{path}", json=payload, timeout=70.0)
+    resp = httpx.post(f"{API_BASE_URL}{path}", json=payload, timeout=95.0)
     try:
         body = resp.json()
     except ValueError:
@@ -143,8 +143,8 @@ def _verdict_badge(verdict: str) -> str:
 
 
 def _outcome_badge(verdict: str, *, is_hold: bool) -> str:
-    """Verdict badge for a ledger row; a HOLD moved nothing, so it is not shown as approved."""
-    return "⚪ HOLD (no trade)" if is_hold else _verdict_badge(verdict)
+    """Verdict badge for a ledger row; a clean HOLD moved nothing, unless declined by R1."""
+    return "⚪ HOLD (no trade)" if is_hold and verdict != "DECLINED" else _verdict_badge(verdict)
 
 
 def _state_label(state: str, *, is_sim: bool) -> str:
@@ -680,10 +680,11 @@ def main() -> None:
         exec_cost_str = f"`{impact_bps} bps` _(30 bps V1 fee + {curve_str} curve)_"
         exp_out = int(dec.get("expected_amount_out_base_units") or 0)
         slip_over_cap = int(prop["max_slippage_bps"]) > int(mandate["max_slippage_bps"])
-        # A HOLD proposes no trade, so it has no quote, no cost, and nothing to settle.
+        # A clean HOLD proposes no trade, unless R1 declined the expired/revoked mandate itself.
         is_hold = prop["action"] == "HOLD"
-        verdict_label = "⚪ `HOLD` (no trade)" if is_hold else _verdict_badge(dec["verdict"])
-        if is_hold:
+        is_clean_hold = is_hold and dec["verdict"] != "DECLINED"
+        verdict_label = "⚪ `HOLD` (no trade)" if is_clean_hold else _verdict_badge(dec["verdict"])
+        if is_clean_hold:
             rule_summary = "Strategist proposed no trade; 0 HBAR at risk"
         prop_header = (
             f"**Operator-Requested Order:** `{prop['action']}` "
@@ -1076,9 +1077,17 @@ def main() -> None:
                 sched_md = (
                     f"[`{sched_id}`]({sched_url})" if sched_id and sched_url else "`None`"
                 )
+                trig_id = cyc.get("trigger_schedule_id")
+                trig_url = _hashscan_schedule_url(trig_id)
+                trig_line = (
+                    f"**Heartbeat Trigger:** [`{trig_id}`]({trig_url})  \n"
+                    if trig_id and trig_url
+                    else ""
+                )
                 cols[2].markdown(
                     f"{_tx_md('Swap Tx', swap_tx)}  \n"
                     f"**Schedule:** {sched_md}  \n"
+                    f"{trig_line}"
                     f"[View Topic on HashScan]({mandate_info['hcs_topic_url']})"
                 )
                 if st.checkbox("Show raw JSON", key=f"raw_loc_{cyc['cycle_id']}"):
@@ -1127,9 +1136,17 @@ def main() -> None:
                 sched_md = (
                     f"[`{sched_id}`]({sched_url})" if sched_id and sched_url else "`None`"
                 )
+                trig_id = item.get("trigger")
+                trig_url = _hashscan_schedule_url(trig_id)
+                trig_line = (
+                    f"**Heartbeat Trigger:** [`{trig_id}`]({trig_url})  \n"
+                    if trig_id and trig_url
+                    else ""
+                )
                 c3.markdown(
                     f"{_tx_md('Swap Tx', item.get('swap_tx'))}  \n"
                     f"**Schedule:** {sched_md}  \n"
+                    f"{trig_line}"
                     f"[View Topic on HashScan]({mandate_info['hcs_topic_url']})"
                 )
                 if st.checkbox("Show raw HCS payload", key=f"raw_hcs_{item['cycle_id']}_{seq}"):
@@ -1154,6 +1171,9 @@ def main() -> None:
                         payload.get("mandate_hash"), mandate_hash_short
                     )
                     label = f"Seq #{seq} · HCS-14 Identity Manifest · {ts_utc}"
+                elif proto == "sentinel-desk-tick-v1":
+                    tick_num = payload.get("tick")
+                    label = f"Seq #{seq} · Heartbeat Tick #{tick_num} · {ts_utc}"
                 elif payload.get("event") == "GUARDIAN_SCHEDULE_EXECUTED":
                     mhash_tag = _fmt_mandate_hash_tag(
                         payload.get("mandate_hash"), mandate_hash_short
@@ -1167,25 +1187,36 @@ def main() -> None:
                         payload.get("mandate_hash"), mandate_hash_short
                     )
                     amt_txt = _fmt_hbar(int(payload.get("amount_in") or 0))
-                    verdict_txt = _verdict_badge(str(payload.get("verdict") or "AUDIT"))
+                    verdict_txt = _outcome_badge(
+                        str(payload.get("verdict") or "AUDIT"),
+                        is_hold=payload.get("state") == "HOLD_RECORDED",
+                    )
                     label = (
                         f"Seq #{seq} · {verdict_txt} · `{payload.get('cycle_id')}` · "
                         f"{amt_txt} · {ts_utc}"
                     )
                 with st.expander(label):
-                    summary_parts: list[str] = [
-                        f"**Consensus UTC:** `{ts_utc}`",
-                        f"**Mandate:** {mhash_tag}",
-                    ]
-                    if payload.get("amount_in") is not None:
-                        summary_parts.append(
-                            f"**Amount:** `{_fmt_hbar(int(payload['amount_in']))}`"
+                    if proto == "sentinel-desk-tick-v1":
+                        exec_utc = _fmt_iso_utc(payload.get("execute_at"))
+                        st.markdown(
+                            f"**Consensus UTC:** `{ts_utc}` · "
+                            f"**Tick:** `#{payload.get('tick')}` · "
+                            f"**Scheduled For:** `{exec_utc}`"
                         )
-                    if payload.get("primary_rule"):
-                        summary_parts.append(f"**Primary Rule:** `{payload['primary_rule']}`")
-                    elif payload.get("rules"):
-                        summary_parts.append(f"**Rules:** `{', '.join(payload['rules'])}`")
-                    st.markdown(" · ".join(summary_parts))
+                    else:
+                        summary_parts: list[str] = [
+                            f"**Consensus UTC:** `{ts_utc}`",
+                            f"**Mandate:** {mhash_tag}",
+                        ]
+                        if payload.get("amount_in") is not None:
+                            summary_parts.append(
+                                f"**Amount:** `{_fmt_hbar(int(payload['amount_in']))}`"
+                            )
+                        if payload.get("primary_rule"):
+                            summary_parts.append(f"**Primary Rule:** `{payload['primary_rule']}`")
+                        elif payload.get("rules"):
+                            summary_parts.append(f"**Rules:** `{', '.join(payload['rules'])}`")
+                        st.markdown(" · ".join(summary_parts))
 
                     links: list[str] = []
                     if payload.get("x402_tx"):
@@ -1201,6 +1232,11 @@ def main() -> None:
                         links.append(
                             f"**Schedule:** [`{sid}`]({_hashscan_schedule_url(sid)})"
                         )
+                    if payload.get("trigger"):
+                        tid = str(payload["trigger"])
+                        turl = _hashscan_schedule_url(tid)
+                        if turl:
+                            links.append(f"**Heartbeat Trigger:** [`{tid}`]({turl})")
                     if links:
                         st.markdown(" · ".join(links))
                     if st.checkbox("Show raw HCS JSON", key=f"raw_hcs_msg_{seq}"):

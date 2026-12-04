@@ -396,3 +396,61 @@ def test_cockpit_ui_result_card_leads_with_the_verdict_and_gives_the_thesis_full
         # The three numbered scenarios share one button style; the autonomous cycle differs.
         kinds = {b.label[:2]: b.proto.type for b in at.button if b.label[:2] in ("1.", "2.", "3.")}
         assert set(kinds.values()) == {"primary"}
+
+
+def test_cockpit_ui_formats_heartbeat_ticks_and_hold_records_in_hcs_stream(
+    tmp_path: Path,
+) -> None:
+    settings = SentinelSettings(
+        hedera_network="mock",
+        llm_mode="fake",
+        db_path=str(tmp_path / "ui_hcs_ticks.sqlite3"),
+        signal_oracle_url="http://testserver/x402/signal",
+    )
+    app = create_app(settings=settings)
+    sample_msgs = [
+        {
+            "sequence_number": 17,
+            "consensus_timestamp": "1796401000.000000000",
+            "payload": {
+                "p": "sentinel-desk-tick-v1",
+                "tick": 2,
+                "agent_uaid": settings.agent_uaid(),
+                "execute_at": "2026-12-04T16:16:40+00:00",
+            },
+        },
+        {
+            "sequence_number": 16,
+            "consensus_timestamp": "1796400100.000000000",
+            "payload": {
+                "p": "sentinel-desk-audit-v1",
+                "cycle_id": "cyc-hb-hold-01",
+                "verdict": "APPROVED",
+                "state": "HOLD_RECORDED",
+                "amount_in": 0,
+                "mandate_hash": "f1afe5d587ab4889",
+                "trigger": "0.0.11729023",
+                "rules": [],
+            },
+        },
+    ]
+
+    async def fake_topic_messages(_topic_id: str, *, limit: int = 10):
+        _ = limit
+        return sample_msgs
+
+    app.state.orchestrator.mirror_node.fetch_topic_messages = fake_topic_messages  # type: ignore[attr-defined]
+    client = TestClient(app)
+    get_fn, post_fn = _patch_httpx_to_testclient(client)
+
+    with patch("httpx.get", side_effect=get_fn), patch("httpx.post", side_effect=post_fn):
+        at = AppTest.from_file(COCKPIT_PATH, default_timeout=15)
+        at.run()
+        assert not at.exception
+
+        labels = [e.label for e in at.expander]
+        assert any("Seq #17 · Heartbeat Tick #2" in lbl for lbl in labels)
+        assert not any("AUDIT · `None`" in lbl for lbl in labels)
+        assert any("Seq #16 · ⚪ HOLD (no trade) · `cyc-hb-hold-01`" in lbl for lbl in labels)
+        md_all = "\n".join(m.value for m in at.markdown)
+        assert "https://hashscan.io/testnet/schedule/0.0.11729023" in md_all
