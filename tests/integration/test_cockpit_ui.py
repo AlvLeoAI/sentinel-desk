@@ -262,7 +262,7 @@ def test_cockpit_ui_shows_holds_window_state_and_pool_facts_accurately(tmp_path:
         assert not any("REFER → HITL" in label or "DECLINED R" in label for label in labels)
         assert any(s.value == "Start Here — Guided Demo Flow" for s in at.subheader)
         note = texts(at)
-        assert "Outcomes follow live balances and the 24h window" in note
+        assert "Outcomes follow live balances, the 24h window" in note
         # The note accounts for all four buttons, not three.
         assert "orders 1–3 produce" in note and "in 4 the strategist decides" in note
         assert any(str(m.delta).endswith("HBAR usable") for m in at.metric)
@@ -382,6 +382,14 @@ def test_cockpit_ui_result_card_leads_with_the_verdict_and_gives_the_thesis_full
 
         proposal = next(m.value for m in at.markdown if "Expected / Min Out" in m.value)
         assert "Thesis" not in proposal
+        # What was paid for the signal sits with the proposal; the signal block is the reading.
+        assert "**Signal Paid:**" in proposal and "Blocky402 Settlement" in proposal
+        signal = next(m.value for m in at.markdown if "Self-Hosted x402 Signal" in m.value)
+        assert "Paid" not in signal and "Blocky402" not in signal
+        # The cycle ID has a line of its own, so it never wraps as an orphan.
+        assert header.splitlines()[-1].startswith("Cycle `cyc-")
+        note = next(c.value for c in at.caption if "With budget available" in c.value)
+        assert "`HIGH_VOL` or `THIN_LIQUIDITY`, order 1 is referred" in note
         footers = [c.value for c in at.caption]
         assert "In Live mode this trade settles on SaucerSwap V1." in footers
 

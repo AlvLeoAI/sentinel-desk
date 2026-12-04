@@ -637,9 +637,11 @@ def main() -> None:
     window_left = max(0, int(roll_cap) - rolling_24h)
     st.caption(
         "With budget available, orders 1–3 produce `APPROVED`, `REFER` to the Guardian, and "
-        "`DECLINED` by R3; in 4 the strategist decides. Outcomes follow live balances and the "
+        "`DECLINED` by R3; in 4 the strategist decides. Outcomes follow live balances, the "
         "24h window "
-        f"(`{_fmt_hbar(window_left)}` left of `{_fmt_hbar(int(roll_cap))}`)."
+        f"(`{_fmt_hbar(window_left)}` left of `{_fmt_hbar(int(roll_cap))}`), and the measured "
+        "market: when the signal reads `HIGH_VOL` or `THIN_LIQUIDITY`, order 1 is referred "
+        "to the Guardian instead of approved."
     )
     if window_left < 1_000_000_000:
         st.caption(
@@ -706,7 +708,7 @@ def main() -> None:
         with st.container(border=True):
             st.info(
                 f"**{verdict_label}** · {rule_summary} · "
-                f"State: `{_state_label(rec['state'], is_sim=is_sim)}`{sim_tag} · "
+                f"State: `{_state_label(rec['state'], is_sim=is_sim)}`{sim_tag}  \n"
                 f"Cycle `{rec['cycle_id']}`"
             )
             if llm_degraded:
@@ -724,18 +726,24 @@ def main() -> None:
                 f"**Self-Hosted x402 Signal:** `{sig['regime']}`{_sim_tag(sig)}  \n"
                 f"**Realized Volatility:** {_fmt_vol(sig)}  \n"
                 f"{_fmt_price_path(sig)}"
-                f"{_fmt_pool_line(rec.get('pool_snapshot'))}"
-                f"**Paid:** `{_fmt_hbar(sig['payment_amount_tinybars'])}`  \n"
+                f"{_fmt_pool_line(rec.get('pool_snapshot')).rstrip()}"
+            )
+            payment_lines = (
+                f"**Signal Paid:** `{_fmt_hbar(sig['payment_amount_tinybars'])}`  \n"
                 f"{x402_tx_line}"
             )
             if is_hold:
-                proposal_col.markdown("**ADK Strategist Decision:** `HOLD` (no trade this cycle)")
+                proposal_col.markdown(
+                    "**ADK Strategist Decision:** `HOLD` (no trade this cycle)  \n"
+                    f"{payment_lines}"
+                )
             else:
                 proposal_col.markdown(
                     f"{prop_header}  \n"
                     f"**Expected / Min Out:** `{_fmt_sauce(exp_out)}` / "
                     f"`{_fmt_sauce(dec['min_amount_out_base_units'])}`  \n"
-                    f"**Execution Cost:** {exec_cost_str}"
+                    f"**Execution Cost:** {exec_cost_str}  \n"
+                    f"{payment_lines}"
                 )
             # The thesis is the longest text on the card, so it gets the full width.
             st.markdown(f"{thesis_label} {prop['thesis']}")
@@ -967,9 +975,9 @@ def main() -> None:
                     f"🧪 **Simulated Pending `ScheduleCreate`** (Cycle `{sim_cyc['cycle_id']}`) · "
                     f"Vault Release: `{_fmt_hbar(sim_cyc['proposal']['amount_in_base_units'])}`  \n"
                     f"{reason_line}  \n"
-                    "_In Live Mode, this queues a two-key Hedera ScheduleCreate requiring "
+                    "_In Live mode this becomes a two-key Hedera ScheduleCreate that the "
                     f"Guardian Vault ([`{ready['guardian_account_id']}`]"
-                    f"({mandate_info['guardian_hashscan_url']})) co-signature._"
+                    f"({mandate_info['guardian_hashscan_url']})) must sign._"
                 )
                 c2.button(
                     "Co-Sign (Live + PIN)",
