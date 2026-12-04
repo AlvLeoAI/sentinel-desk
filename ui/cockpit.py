@@ -144,7 +144,7 @@ def _verdict_badge(verdict: str) -> str:
 
 def _outcome_badge(verdict: str, *, is_hold: bool) -> str:
     """Verdict badge for a ledger row; a HOLD moved nothing, so it is not shown as approved."""
-    return "⏸️ HOLD (no trade)" if is_hold else _verdict_badge(verdict)
+    return "⚪ HOLD (no trade)" if is_hold else _verdict_badge(verdict)
 
 
 def _state_label(state: str, *, is_sim: bool) -> str:
@@ -163,6 +163,20 @@ def _inject_clean_chrome_css() -> None:
         header[data-testid="stHeader"] {height: 0.5rem; background: transparent;}
         .block-container {padding-top: 1.25rem; padding-bottom: 2rem;}
         .sd-nowrap {white-space: nowrap; font-size: 0.92rem;}
+        /* Colour is reserved for verdicts, so inline values use a neutral chip, not green. */
+        [data-testid="stMarkdownContainer"] code,
+        [data-testid="stCaptionContainer"] code,
+        [data-testid="stExpander"] summary code {
+            color: #C9D1D9;
+            background-color: rgba(240, 246, 252, 0.08);
+        }
+        h3.sd-section {padding: 0.75rem 0 0.25rem 0;}
+        .sd-status {
+            display: inline-block; margin-left: 0.75rem; padding: 0.1rem 0.6rem;
+            font-size: 0.8rem; font-weight: 500; vertical-align: middle;
+            border-radius: 999px; border: 1px solid #30363D; color: #8B949E;
+        }
+        .sd-status-on {border-color: #8B949E; color: #F0F6FC;}
         /* The "Press Enter to submit form" hint overlaps long instructions. */
         [data-testid="InputInstructions"] {display: none;}
         </style>
@@ -326,42 +340,49 @@ def _render_heartbeat_panel() -> None:
         return  # older API without the heartbeat endpoint
 
     st.divider()
-    state = "🟢 Running" if hb["running"] else "⚪ Stopped"
-    st.subheader(f"Autonomous Heartbeat — Hedera Schedule Service ({state})")
+    status_word = "Running" if hb["running"] else "Stopped"
+    status_class = "sd-status-on" if hb["running"] else "sd-status-off"
+    # The state sits beside the title as a small chip so it does not outweigh the heading.
+    st.markdown(
+        "<h3 class='sd-section'>Autonomous Heartbeat — Hedera Schedule Service"
+        f"<span class='sd-status {status_class}'>{status_word}</span></h3>",
+        unsafe_allow_html=True,
+    )
     st.caption(
         "The agent schedules its own next wake-up on Hedera as a long-term scheduled transaction "
         "(`wait_for_expiry`). When that tick executes on-chain, one autonomous cycle runs with "
         "no operator order and full `R1–R7` guardrails, then the next tick is scheduled."
     )
-    cols = st.columns(3)
+    cols = st.columns(4)
     pending = hb.get("pending_tick")
     if pending:
         cols[0].markdown(
-            f"**Next Tick:** `#{pending['tick_number']}` at "
+            f"**Next Tick**  \n`#{pending['tick_number']}` at "
             f"`{_fmt_iso_utc(pending['execute_at'])}`  \n"
-            f"**Schedule:** [`{pending['schedule_id']}`]({pending['hashscan_url']}) (`PENDING`)"
+            f"[`{pending['schedule_id']}`]({pending['hashscan_url']}) (`PENDING`)"
         )
     else:
-        cols[0].markdown("**Next Tick:** none scheduled")
-    last = hb.get("last_tick")
+        cols[0].markdown("**Next Tick**  \nnone scheduled")
     cols[1].markdown(
-        f"**Ticks Fired:** `{hb['ticks_fired']}` "
-        f"(today `{hb['ticks_fired_today']}` / `{hb['max_ticks_per_day']}`)  \n"
-        f"**Cadence:** every `{hb['interval_seconds'] // 60} min`  \n"
-        + (
-            f"**Last Tick:** [`#{last['tick_number']}`]({last['hashscan_url']}) → "
-            f"`{hb.get('last_outcome') or 'cycle failed'}`"
-            if last
-            else "**Last Tick:** —"
-        )
+        f"**Ticks Fired**  \n`{hb['ticks_fired']}` "
+        f"(today `{hb['ticks_fired_today']}` / `{hb['max_ticks_per_day']}`)"
+    )
+    cols[2].markdown(f"**Cadence**  \nevery `{hb['interval_seconds'] // 60} min`")
+    last = hb.get("last_tick")
+    cols[3].markdown(
+        f"**Last Tick**  \n[`#{last['tick_number']}`]({last['hashscan_url']}) → "
+        f"`{hb.get('last_outcome') or 'cycle failed'}`"
+        if last
+        else "**Last Tick**  \n—"
     )
     if hb.get("stopped_reason") and not hb["running"]:
-        cols[2].markdown(f"**Stopped:** {hb['stopped_reason']}")
+        st.caption(f"Stopped: {hb['stopped_reason']}")
     if hb.get("last_error"):
-        cols[2].warning(f"Last error: {hb['last_error']}")
+        st.warning(f"Last error: {hb['last_error']}")
 
     with st.form("heartbeat_form", clear_on_submit=False):
-        fc1, fc2, fc3 = st.columns([3, 1.5, 1.5])
+        # Same 50 / 25 / 25 cuts as the four-column row above, buttons level with the field.
+        fc1, fc2, fc3 = st.columns([2, 1, 1], vertical_alignment="bottom")
         hb_pin = fc1.text_input(
             "Operator PIN (arming the heartbeat lets live cycles run with no click)",
             value="",
@@ -570,7 +591,7 @@ def main() -> None:
     primary_scenarios = [
         ("1. Smart-DCA 2 HBAR · within Tier-1 cap", "approved_dca", None, "primary"),
         ("2. Tier-2 10 HBAR · above Tier-1 cap", "refer_large", None, "primary"),
-        ("3. Urgent Order · 500 bps slippage", "decline_slippage", None, "secondary"),
+        ("3. Urgent Order · 500 bps slippage", "decline_slippage", None, "primary"),
     ]
     for idx, (label, hint, regime, btn_type) in enumerate(primary_scenarios):
         with primary_cols[idx]:
@@ -659,7 +680,7 @@ def main() -> None:
         slip_over_cap = int(prop["max_slippage_bps"]) > int(mandate["max_slippage_bps"])
         # A HOLD proposes no trade, so it has no quote, no cost, and nothing to settle.
         is_hold = prop["action"] == "HOLD"
-        verdict_label = "⏸️ `HOLD` (no trade)" if is_hold else _verdict_badge(dec["verdict"])
+        verdict_label = "⚪ `HOLD` (no trade)" if is_hold else _verdict_badge(dec["verdict"])
         if is_hold:
             rule_summary = "Strategist proposed no trade; 0 HBAR at risk"
         prop_header = (
@@ -684,21 +705,22 @@ def main() -> None:
             thesis_label = "**Thesis:**"
         with st.container(border=True):
             st.info(
-                f"**Latest Cycle `{rec['cycle_id']}`** · {verdict_label} · "
-                f"State: `{_state_label(rec['state'], is_sim=is_sim)}` · {rule_summary}{sim_tag}"
+                f"**{verdict_label}** · {rule_summary} · "
+                f"State: `{_state_label(rec['state'], is_sim=is_sim)}`{sim_tag} · "
+                f"Cycle `{rec['cycle_id']}`"
             )
             if llm_degraded:
                 st.warning(
                     "⚠️ **Gemini strategist temporarily unavailable** — deterministic `R1–R7` "
                     "guardrails still verified this order directly from live Hedera telemetry."
                 )
-            dc = st.columns(3)
+            signal_col, proposal_col = st.columns(2)
             x402_tx_line = (
                 "**Blocky402 Settlement:** `Simulated (0 HBAR)`"
                 if is_sim
                 else _tx_md("Blocky402 Tx", sig["payment_tx_id"])
             )
-            dc[0].markdown(
+            signal_col.markdown(
                 f"**Self-Hosted x402 Signal:** `{sig['regime']}`{_sim_tag(sig)}  \n"
                 f"**Realized Volatility:** {_fmt_vol(sig)}  \n"
                 f"{_fmt_price_path(sig)}"
@@ -707,48 +729,46 @@ def main() -> None:
                 f"{x402_tx_line}"
             )
             if is_hold:
-                dc[1].markdown(
-                    "**ADK Strategist Decision:** `HOLD` (no trade this cycle)  \n"
-                    f"{thesis_label} *{prop['thesis']}*"
-                )
+                proposal_col.markdown("**ADK Strategist Decision:** `HOLD` (no trade this cycle)")
             else:
-                dc[1].markdown(
+                proposal_col.markdown(
                     f"{prop_header}  \n"
                     f"**Expected / Min Out:** `{_fmt_sauce(exp_out)}` / "
                     f"`{_fmt_sauce(dec['min_amount_out_base_units'])}`  \n"
-                    f"**Execution Cost:** {exec_cost_str}  \n"
-                    f"{thesis_label} *{prop['thesis']}*"
+                    f"**Execution Cost:** {exec_cost_str}"
                 )
+            # The thesis is the longest text on the card, so it gets the full width.
+            st.markdown(f"{thesis_label} {prop['thesis']}")
+
+            # One closing line says what happened on-chain, without repeating the header.
             if is_hold:
-                dc[2].markdown(
-                    "**No Trade This Cycle:** `0 HBAR moved`  \n"
-                    "The strategist chose to hold, so there is nothing to quote or settle."
+                outcome = (
+                    "**No Trade This Cycle:** the strategist chose to hold, so there is nothing "
+                    "to quote or settle."
                 )
             elif rec.get("swap_result"):
                 swap = rec["swap_result"]
-                dc[2].markdown(
-                    f"**SaucerSwap V1 Execution:** `{swap['status']}`  \n"
+                outcome = (
+                    f"**SaucerSwap V1 Execution:** `{swap['status']}` · "
                     f"{_tx_md('Swap Tx', swap['tx_hash'])}"
                 )
             elif rec.get("schedule_result"):
                 sched = rec["schedule_result"]
-                dc[2].markdown(
+                outcome = (
                     f"**Hedera `ScheduleCreate` (Vault Tranche):** "
-                    f"[`{sched['schedule_id']}`]({sched['hashscan_url']}) (`PENDING`)  \n"
-                    "Awaiting separate Guardian `ScheduleSign` below."
+                    f"[`{sched['schedule_id']}`]({sched['hashscan_url']}) (`PENDING`) · "
+                    "awaiting the Guardian's `ScheduleSign` below."
                 )
             elif is_sim and dec["verdict"] == "REFER":
-                dc[2].markdown(
-                    "**Simulated HITL Escalation:** `0 HBAR moved`  \n"
-                    "Queued as a simulated pending `ScheduleCreate` in the Guardian Queue below."
+                outcome = (
+                    "**Simulated HITL Escalation:** queued as a simulated pending "
+                    "`ScheduleCreate` in the Guardian Queue below."
                 )
             elif is_sim and dec["verdict"] == "APPROVED":
-                dc[2].markdown(
-                    "**Simulated Swap Ready:** `0 HBAR moved`  \n"
-                    "All `R1–R7` guardrails passed; live mode settles on SaucerSwap V1."
-                )
+                outcome = "In Live mode this trade settles on SaucerSwap V1."
             else:
-                dc[2].markdown(f"**Execution Blocked:** `0 HBAR moved`  \n{rule_summary}")
+                outcome = "**Execution Blocked:** nothing was submitted."
+            st.caption(outcome)
 
     # Compact R1–R7 Deterministic Policy Legend (collapsed by default so Start Here stays on screen)
     legend_title = "Deterministic Guardrail Policy Legend (R1–R7 · Exact Integer Base Units)"
@@ -885,7 +905,7 @@ def main() -> None:
     if total_pending == 0:
         st.caption(
             "No pending Hedera ScheduleCreate proposals yet. Run "
-            "**2. Tier-2 10 HBAR** above (Dry-Run or Live); an order that is referred appears here."
+            "step 2 (Tier-2 10 HBAR) above, in Dry-Run or Live; a referred order appears here."
         )
     else:
         if pending_live:
@@ -977,7 +997,7 @@ def main() -> None:
     with tab_ledger:
         if onchain_total == 0 and dry_count == 0:
             st.info(
-                "No cycles recorded yet on this topic. Run **1. Smart-DCA** above to create "
+                "No cycles recorded yet on this topic. Run step 1 (Smart-DCA) above to create "
                 "your first audited decision."
             )
 

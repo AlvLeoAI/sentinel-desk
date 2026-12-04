@@ -146,7 +146,7 @@ def test_cockpit_ui_autonomous_cycle_and_strategist_dissent_escalation(tmp_path:
     get_fn, post_fn = _patch_httpx_to_testclient(client)
 
     def page_text(at: AppTest) -> str:
-        blocks = [*at.info, *at.success, *at.warning, *at.markdown]
+        blocks = [*at.info, *at.success, *at.warning, *at.markdown, *at.caption]
         return "\n".join(str(b.value) for b in blocks)
 
     with patch("httpx.get", side_effect=get_fn), patch("httpx.post", side_effect=post_fn):
@@ -208,8 +208,11 @@ def test_cockpit_ui_heartbeat_panel_arms_and_stops_with_operator_pin(tmp_path: P
             at = AppTest.from_file(COCKPIT_PATH, default_timeout=15)
             at.run()
             assert not at.exception
-            assert any("Autonomous Heartbeat" in s.value and "Stopped" in s.value
-                       for s in at.subheader)
+            def heartbeat_heading() -> str:
+                return next(m.value for m in at.markdown if "Autonomous Heartbeat" in m.value)
+
+            # The state is a small chip beside the title, not an emoji inside the heading.
+            assert "sd-status-off'>Stopped</span>" in heartbeat_heading()
 
             def click(label: str, pin: str) -> None:
                 at.text_input(key="heartbeat_pin").set_value(pin)
@@ -223,8 +226,9 @@ def test_cockpit_ui_heartbeat_panel_arms_and_stops_with_operator_pin(tmp_path: P
 
             click("Arm Heartbeat", "operator-pin")
             assert client.get("/api/v1/heartbeat").json()["running"] is True
-            assert any("Running" in s.value for s in at.subheader)
-            assert any("**Next Tick:** `#1`" in m.value for m in at.markdown)
+            assert "sd-status-on'>Running</span>" in heartbeat_heading()
+            next_tick = next(m.value for m in at.markdown if m.value.startswith("**Next Tick**"))
+            assert "`#1`" in next_tick
 
             click("Stop & Delete Tick", "operator-pin")
             status = client.get("/api/v1/heartbeat").json()
@@ -281,9 +285,9 @@ def test_cockpit_ui_shows_holds_window_state_and_pool_facts_accurately(tmp_path:
         assert all("HOLD (no trade)" in row and "APPROVED" not in row for row in hold_rows)
 
 
-# Marks that carry meaning and are allowed anywhere in the cockpit: verdict colours, HOLD,
-# Dry-Run and Live, warnings, the heartbeat state dot, and the title shield.
-_MEANINGFUL_MARKS = "🟢🟡🔴⏸⚪🧪⚡⚠🛡"
+# Marks that carry meaning and are allowed anywhere in the cockpit: verdict colours, the
+# neutral circle for HOLD, Dry-Run and Live, warnings, and the title shield.
+_MEANINGFUL_MARKS = "🟢🟡🔴⚪🧪⚡⚠🛡"
 
 
 def _decorative_marks(text: str) -> list[str]:
@@ -345,3 +349,42 @@ def test_cockpit_ui_waits_for_a_cold_api_and_explains_an_unreachable_one() -> No
     assert seen[0][0] == "/health/ready"
     assert seen[0][1] >= 60.0
     assert any("Cannot reach SentinelDesk API" in e.value for e in at.error)
+
+
+def test_cockpit_ui_result_card_leads_with_the_verdict_and_gives_the_thesis_full_width(
+    tmp_path: Path,
+) -> None:
+    settings = SentinelSettings(
+        hedera_network="mock",
+        llm_mode="fake",
+        db_path=str(tmp_path / "ui_card.sqlite3"),
+        signal_oracle_url="http://testserver/x402/signal",
+        demo_live_pin="operator-pin",
+    )
+    client = TestClient(create_app(settings=settings))
+    get_fn, post_fn = _patch_httpx_to_testclient(client)
+    with patch("httpx.get", side_effect=get_fn), patch("httpx.post", side_effect=post_fn):
+        at = AppTest.from_file(COCKPIT_PATH, default_timeout=15)
+        at.run()
+        next(b for b in at.button if "Smart-DCA 2 HBAR" in b.label).click().run()
+        assert not at.exception
+
+        header = next(i.value for i in at.info if "Cycle `cyc-" in i.value)
+        # Verdict first, cycle ID last.
+        assert header.startswith("**🟢 APPROVED**")
+        assert header.rstrip().endswith("`")
+        assert header.index("APPROVED") < header.index("Cycle `cyc-")
+
+        thesis = next(m.value for m in at.markdown if m.value.startswith("**Thesis:**"))
+        # The thesis stands alone, not inside the proposal block, and is not italicised.
+        assert "Expected / Min Out" not in thesis
+        assert "*" not in thesis.removeprefix("**Thesis:**")
+
+        proposal = next(m.value for m in at.markdown if "Expected / Min Out" in m.value)
+        assert "Thesis" not in proposal
+        footers = [c.value for c in at.caption]
+        assert "In Live mode this trade settles on SaucerSwap V1." in footers
+
+        # The three numbered scenarios share one button style; the autonomous cycle differs.
+        kinds = {b.label[:2]: b.proto.type for b in at.button if b.label[:2] in ("1.", "2.", "3.")}
+        assert set(kinds.values()) == {"primary"}
