@@ -441,3 +441,50 @@ async def test_background_loop_fires_ticks_without_any_caller(tmp_path: Path) ->
     finally:
         await service.stop()
     assert service.status().running is False
+
+
+async def test_concurrent_start_calls_schedule_only_one_tick(tmp_path: Path) -> None:
+    import asyncio
+
+    service, scheduler, _clock, _orch = _make(tmp_path)
+    orig_schedule = scheduler.schedule_tick
+
+    async def slow_schedule(*, tick_number, execute_at, now_utc):
+        await asyncio.sleep(0.05)
+        return await orig_schedule(tick_number=tick_number, execute_at=execute_at, now_utc=now_utc)
+
+    scheduler.schedule_tick = slow_schedule  # type: ignore[method-assign]
+    try:
+        s1, s2 = await asyncio.gather(service.start(), service.start())
+        assert s1.running is True and s2.running is True
+        assert len(scheduler.ticks) == 1
+    finally:
+        await service.stop()
+
+
+async def test_armed_heartbeat_uses_operator_llm_reserve_after_public_cap_exhausted(
+    tmp_path: Path,
+) -> None:
+    service, _scheduler, clock, orch = _make(tmp_path)
+    orch.settings = orch.settings.model_copy(
+        update={
+            "llm_mode": "live",
+            "demo_live_pin": "op-pin",
+            "max_daily_llm_calls": 1,
+            "operator_llm_reserve_calls": 2,
+        }
+    )
+    # Public Dry-Run consumes the 1-call public daily cap
+    await orch.run_cycle(scenario_hint="approved_dca", dry_run=True)
+
+    # An armed heartbeat tick (internally_authorized=True) draws from the operator reserve
+    await service.start()
+    try:
+        clock.advance(INTERVAL)
+        await service.poll_once()
+        status = service.status()
+        assert status.ticks_fired == 1
+        assert status.consecutive_failures == 0
+        assert status.last_cycle_id is not None
+    finally:
+        await service.stop()

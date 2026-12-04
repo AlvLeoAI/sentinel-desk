@@ -64,6 +64,7 @@ class HeartbeatService:
         self._running = False
         self._task: asyncio.Task[None] | None = None
         self._wake = asyncio.Event()
+        self._lifecycle_lock = asyncio.Lock()
         self._pending: HeartbeatTick | None = None
         self._last_tick: HeartbeatTick | None = None
         self._last_tick_number = 0
@@ -97,32 +98,33 @@ class HeartbeatService:
 
     async def start(self) -> HeartbeatStatus:
         """Adopt a tick already pending on-chain, or schedule the first one, and begin polling."""
-        if self._running:
+        async with self._lifecycle_lock:
+            if self._running:
+                return self.status()
+            self._stopped_reason = None
+            self._last_error = None
+            self._consecutive_failures = 0
+
+            now = self.clock.now_utc()
+            latest = await self.scheduler.find_latest_tick()
+            self._pending = None
+            if latest is not None:
+                self._last_tick_number = max(self._last_tick_number, latest.tick_number)
+                latest_status = await self.scheduler.fetch_tick_status(latest.schedule_id)
+                # Only a tick still due in the future is adopted; a stale one is never acted on.
+                if (
+                    not latest_status.deleted
+                    and latest_status.executed_at is None
+                    and latest.execute_at > now
+                ):
+                    self._pending = latest
+            if self._pending is None:
+                await self._schedule_next(now)
+
+            self._running = True
+            self._wake.clear()
+            self._task = asyncio.create_task(self._run_loop(), name="sentinel-heartbeat")
             return self.status()
-        self._stopped_reason = None
-        self._last_error = None
-        self._consecutive_failures = 0
-
-        now = self.clock.now_utc()
-        latest = await self.scheduler.find_latest_tick()
-        self._pending = None
-        if latest is not None:
-            self._last_tick_number = max(self._last_tick_number, latest.tick_number)
-            latest_status = await self.scheduler.fetch_tick_status(latest.schedule_id)
-            # Only a tick still due in the future is adopted; a stale one is never acted on.
-            if (
-                not latest_status.deleted
-                and latest_status.executed_at is None
-                and latest.execute_at > now
-            ):
-                self._pending = latest
-        if self._pending is None:
-            await self._schedule_next(now)
-
-        self._running = True
-        self._wake.clear()
-        self._task = asyncio.create_task(self._run_loop(), name="sentinel-heartbeat")
-        return self.status()
 
     async def stop(
         self,
@@ -131,15 +133,16 @@ class HeartbeatService:
         cancel_pending: bool = True,
     ) -> HeartbeatStatus:
         """Stop polling. With `cancel_pending`, also delete the tick still pending on Hedera."""
-        self._halt(reason)
-        task = self._task
-        self._task = None
-        if task is not None and task is not asyncio.current_task():
-            # Never cancel mid-cycle: a live swap in flight must finish and be recorded.
-            await task
-        if cancel_pending and self._pending is not None:
-            await self._cancel_pending(self._pending)
-        return self.status()
+        async with self._lifecycle_lock:
+            self._halt(reason)
+            task = self._task
+            self._task = None
+            if task is not None and task is not asyncio.current_task():
+                # Never cancel mid-cycle: a live swap in flight must finish and be recorded.
+                await task
+            if cancel_pending and self._pending is not None:
+                await self._cancel_pending(self._pending)
+            return self.status()
 
     async def _cancel_pending(self, tick: HeartbeatTick) -> None:
         """Delete the pending tick on Hedera, and say so plainly when that is not possible."""

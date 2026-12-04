@@ -341,3 +341,23 @@ def test_api_wires_configured_gemini_model_and_timeout_into_the_strategist(
     strategist = create_app(settings=settings).state.orchestrator.strategist
     assert strategist.model_chain == ("gemini-4-neon", "gemini-3.6-flash")
     assert strategist.timeout_seconds == 15.0
+
+
+def test_heartbeat_control_routes_are_rate_limited(tmp_path: Path) -> None:
+    settings = SentinelSettings(
+        hedera_network="mock",
+        llm_mode="fake",
+        db_path=str(tmp_path / "api_hb_rl.sqlite3"),
+        demo_live_pin="secret-op-pin",
+        max_cycles_per_minute=2,
+    )
+    with TestClient(create_app(settings=settings)) as client:
+        for _ in range(2):
+            resp = client.post("/api/v1/heartbeat/start", json={"operator_pin": "bad"})
+            assert resp.status_code == 403
+        blocked = client.post("/api/v1/heartbeat/start", json={"operator_pin": "bad"})
+        assert blocked.status_code == 429
+        assert blocked.json()["error_code"] == "RATE_LIMIT_EXCEEDED"
+        stop_blocked = client.post("/api/v1/heartbeat/stop", json={"operator_pin": "bad"})
+        assert stop_blocked.status_code == 429
+        assert stop_blocked.json()["error_code"] == "RATE_LIMIT_EXCEEDED"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -85,7 +86,9 @@ class SentinelOrchestrator:
         operator_pin: str | None = None,
     ) -> HcsAnchorResult:
         """Anchor the HCS-14 Universal Agent ID & Mandate Manifest onto the HCS Audit Topic."""
-        if self.settings.demo_live_pin and operator_pin != self.settings.demo_live_pin:
+        if self.settings.demo_live_pin and not hmac.compare_digest(
+            operator_pin or "", self.settings.demo_live_pin
+        ):
             raise ScheduleApprovalError("Operator PIN required to publish HCS-14 identity.")
         now_utc = self.clock.now_utc()
         mandate = build_default_mandate(self.settings, now_utc)
@@ -133,14 +136,42 @@ class SentinelOrchestrator:
                 except ValueError:
                     iso_ts = ts_raw
 
-            if payload.get("event") == "GUARDIAN_SCHEDULE_EXECUTED" and cid in by_cycle:
-                by_cycle[cid]["state"] = payload.get("state", "SCHEDULE_EXECUTED")
-                by_cycle[cid]["guardian_sign_tx"] = payload.get("guardian_sign_tx")
-                by_cycle[cid]["swap_tx"] = payload.get("swap_tx")
-                by_cycle[cid]["hcs_sequence_number"] = msg.get("sequence_number")
-                by_cycle[cid]["consensus_timestamp_utc"] = iso_ts or by_cycle[cid].get(
-                    "consensus_timestamp_utc", ""
-                )
+            if payload.get("event") == "GUARDIAN_SCHEDULE_EXECUTED":
+                if cid in by_cycle:
+                    by_cycle[cid]["state"] = payload.get("state", "SCHEDULE_EXECUTED")
+                    by_cycle[cid]["guardian_sign_tx"] = payload.get("guardian_sign_tx")
+                    by_cycle[cid]["swap_tx"] = payload.get("swap_tx")
+                    by_cycle[cid]["hcs_sequence_number"] = msg.get("sequence_number")
+                    by_cycle[cid]["consensus_timestamp_utc"] = iso_ts or by_cycle[cid].get(
+                        "consensus_timestamp_utc", ""
+                    )
+                    if payload.get("amount_in") is not None and not by_cycle[cid].get(
+                        "amount_in_base_units"
+                    ):
+                        by_cycle[cid]["amount_in_base_units"] = int(payload["amount_in"] or 0)
+                else:
+                    # Earlier REFER aged past the 24h window, but Guardian executed inside it.
+                    by_cycle[cid] = {
+                        "source": "hcs_mirror",
+                        "cycle_id": cid,
+                        "verdict": payload.get("verdict") or Verdict.REFER.value,
+                        "primary_rule": None,
+                        "rules": [],
+                        "state": payload.get("state", "SCHEDULE_EXECUTED"),
+                        "amount_in_base_units": int(payload.get("amount_in") or 0),
+                        "min_amount_out_base_units": 0,
+                        "mandate_hash": payload.get("mandate_hash", ""),
+                        "proposal_hash": "",
+                        "regime": "NORMAL",
+                        "x402_tx": None,
+                        "swap_tx": payload.get("swap_tx"),
+                        "schedule_id": payload.get("schedule_id"),
+                        "guardian_sign_tx": payload.get("guardian_sign_tx"),
+                        "trigger": None,
+                        "hcs_sequence_number": msg.get("sequence_number"),
+                        "consensus_timestamp_utc": iso_ts,
+                        "hcs_topic_id": self.settings.hcs_audit_topic_id,
+                    }
                 continue
 
             rules = list(payload.get("rules") or [])
@@ -163,6 +194,7 @@ class SentinelOrchestrator:
                 "swap_tx": payload.get("swap_tx"),
                 "schedule_id": payload.get("schedule_id"),
                 "guardian_sign_tx": None,
+                "trigger": payload.get("trigger"),
                 "hcs_sequence_number": msg.get("sequence_number"),
                 "consensus_timestamp_utc": iso_ts,
                 "hcs_topic_id": self.settings.hcs_audit_topic_id,
@@ -237,11 +269,15 @@ class SentinelOrchestrator:
     ) -> CycleRunEnvelope:
         # `internally_authorized` is set only by the in-process heartbeat, which an operator
         # armed with the PIN; the HTTP route never passes it.
+        has_valid_live_pin = bool(
+            self.settings.demo_live_pin
+            and hmac.compare_digest(operator_pin or "", self.settings.demo_live_pin)
+        )
         if (
             not dry_run
             and not internally_authorized
             and self.settings.demo_live_pin
-            and operator_pin != self.settings.demo_live_pin
+            and not has_valid_live_pin
         ):
             raise ScheduleApprovalError(
                 "Live on-chain execution requires the Operator PIN "
@@ -286,11 +322,9 @@ class SentinelOrchestrator:
         # Hard daily Gemini budget gate (before any x402 payment or LLM call)
         if self.settings.llm_mode == "live" and self.settings.max_daily_llm_calls > 0:
             utc_day = now_utc.strftime("%Y-%m-%d")
-            has_operator_pin = bool(
-                self.settings.demo_live_pin and operator_pin == self.settings.demo_live_pin
-            )
+            has_operator_authority = internally_authorized or has_valid_live_pin
             effective_limit = self.settings.max_daily_llm_calls + (
-                self.settings.operator_llm_reserve_calls if has_operator_pin else 0
+                self.settings.operator_llm_reserve_calls if has_operator_authority else 0
             )
             allowed, used = self.ledger.try_consume_daily_llm_budget(
                 utc_day=utc_day,
@@ -563,7 +597,7 @@ class SentinelOrchestrator:
         guardian_pin: str,
     ) -> CycleRunEnvelope:
         """Co-sign a pending REFER Hedera ScheduleCreate and execute the authorized swap."""
-        if guardian_pin != self.settings.demo_guardian_pin:
+        if not hmac.compare_digest(guardian_pin, self.settings.demo_guardian_pin):
             raise ScheduleApprovalError("Invalid Guardian approval PIN.")
 
         record = self.ledger.get_cycle_by_schedule_id(schedule_id)
@@ -606,6 +640,8 @@ class SentinelOrchestrator:
             agent_uaid=record.agent_uaid,
             payload={
                 "event": "GUARDIAN_SCHEDULE_EXECUTED",
+                "verdict": record.decision.verdict.value,
+                "amount_in": record.proposal.amount_in_base_units,
                 "mandate_hash": record.mandate_hash[:16],
                 "schedule_id": schedule_id,
                 "guardian_sign_tx": sign_res.sign_transaction_id,

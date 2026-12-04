@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import logging
 from collections import deque
 from collections.abc import AsyncIterator
@@ -223,7 +224,7 @@ def create_app(
             raise ScheduleApprovalError(
                 "Set SENTINEL_DEMO_LIVE_PIN before arming the autonomous heartbeat on Testnet."
             )
-        if cfg.demo_live_pin and pin != cfg.demo_live_pin:
+        if cfg.demo_live_pin and not hmac.compare_digest(pin or "", cfg.demo_live_pin):
             raise ScheduleApprovalError(
                 "Operator PIN required to control the autonomous heartbeat."
             )
@@ -397,12 +398,18 @@ def create_app(
 
     @app.post("/api/v1/heartbeat/start")
     async def heartbeat_start(body: HeartbeatControlRequestDTO) -> JSONResponse:
+        limited = _check_rate_limit(guardian_timestamps, cfg.max_cycles_per_minute)
+        if limited is not None:
+            return limited
         _require_heartbeat_operator(body.operator_pin)
         status = await heartbeat.start()
         return JSONResponse(status_code=200, content=status.model_dump(mode="json"))
 
     @app.post("/api/v1/heartbeat/stop")
     async def heartbeat_stop(body: HeartbeatControlRequestDTO) -> JSONResponse:
+        limited = _check_rate_limit(guardian_timestamps, cfg.max_cycles_per_minute)
+        if limited is not None:
+            return limited
         _require_heartbeat_operator(body.operator_pin)
         status = await heartbeat.stop()
         return JSONResponse(status_code=200, content=status.model_dump(mode="json"))

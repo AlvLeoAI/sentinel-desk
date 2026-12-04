@@ -286,3 +286,43 @@ async def test_cycle_fails_closed_when_spend_history_cannot_be_read(tmp_path: Pa
         await orch.run_cycle(idempotency_key="no-history", scenario_hint="approved_dca")
     # Limits could not be evaluated, so nothing was reserved or spent.
     assert orch.ledger.list_cycles() == ()
+
+
+async def test_orphan_guardian_execution_inside_window_still_counts_toward_r5(
+    tmp_path: Path,
+) -> None:
+    """A REFER created >24h ago whose Guardian execution landed inside the 24h window counts."""
+    orch = _make_orchestrator(tmp_path)
+    executed_at = FIXED_NOW - timedelta(hours=2)
+    orphan_exec = {
+        "sequence_number": 99,
+        "consensus_timestamp": f"{int(executed_at.timestamp())}.000000000",
+        "payload": {
+            "p": "sentinel-desk-audit-v1",
+            "cycle_id": "cyc-old-refer-new-exec",
+            "event": "GUARDIAN_SCHEDULE_EXECUTED",
+            "verdict": "REFER",
+            "amount_in": 4_500_000_000,  # 45 HBAR executed inside 24h window
+            "mandate_hash": "f1afe5d587ab4889",
+            "schedule_id": "0.0.11729605",
+            "guardian_sign_tx": "0.0.11718200@1796384216.129728794",
+            "swap_tx": "0x" + "ab" * 32,
+            "state": "SCHEDULE_EXECUTED",
+        },
+    }
+
+    async def history_since(_topic: str, *, since_utc: datetime, max_pages: int = 20):
+        _ = (since_utc, max_pages)
+        return [orphan_exec]
+
+    orch.mirror_node.fetch_topic_messages_since = history_since  # type: ignore[attr-defined]
+    recent = await orch.list_merged_recent_swaps(
+        token_in="0.0.15058", since_utc=FIXED_NOW - timedelta(hours=24)
+    )
+    assert len(recent) == 1
+    assert recent[0].amount_in_base_units == 4_500_000_000
+
+    # With 45 HBAR already executed in-window, a 10 HBAR trade must hit R5 DECLINED
+    blocked = await orch.run_cycle(idempotency_key="orphan-r5-check", scenario_hint="refer_large")
+    assert blocked.record.decision.verdict == Verdict.DECLINED
+    assert RuleId.R5_ROLLING_WINDOW_CAP in [f.rule_id for f in blocked.record.decision.findings]
