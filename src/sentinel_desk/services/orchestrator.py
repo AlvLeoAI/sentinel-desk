@@ -9,7 +9,7 @@ from typing import Any
 
 from sentinel_desk.adapters.x402.signal_server import SignalRequestDTO, compute_market_signal
 from sentinel_desk.config import SentinelSettings, build_default_mandate
-from sentinel_desk.domain.errors import ScheduleApprovalError
+from sentinel_desk.domain.errors import DailyLlmBudgetExceededError, ScheduleApprovalError
 from sentinel_desk.domain.guardrails import evaluate_trade_proposal
 from sentinel_desk.domain.models import (
     CycleState,
@@ -246,6 +246,26 @@ class SentinelOrchestrator:
                     execution_status=ExecutionStatus.OK,
                     warnings=("IDEMPOTENT_REPLAY",),
                     record=existing,
+                )
+
+        # Hard daily Gemini budget gate (before any x402 payment or LLM call)
+        if self.settings.llm_mode == "live" and self.settings.max_daily_llm_calls > 0:
+            utc_day = now_utc.strftime("%Y-%m-%d")
+            has_operator_pin = bool(
+                self.settings.demo_live_pin and operator_pin == self.settings.demo_live_pin
+            )
+            effective_limit = self.settings.max_daily_llm_calls + (
+                self.settings.operator_llm_reserve_calls if has_operator_pin else 0
+            )
+            allowed, used = self.ledger.try_consume_daily_llm_budget(
+                utc_day=utc_day,
+                limit=effective_limit,
+            )
+            if not allowed:
+                raise DailyLlmBudgetExceededError(
+                    f"Daily Gemini strategist budget reached ({used}/{effective_limit} UTC calls "
+                    "today). Budget resets at 00:00 UTC — 0 HBAR moved.",
+                    dependency="llm_strategist",
                 )
 
         cycle_id = f"cyc-{uuid.uuid4().hex[:12]}"

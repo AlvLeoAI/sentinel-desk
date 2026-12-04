@@ -184,6 +184,7 @@ def create_app(
     @app.get("/health/ready")
     async def health_ready() -> dict[str, object]:
         db_ok = orch.ledger.health_check()
+        utc_day = orch.clock.now_utc().strftime("%Y-%m-%d")
         return {
             "status": "ready" if db_ok else "degraded",
             "db_ok": db_ok,
@@ -194,6 +195,8 @@ def create_app(
             "agent_uaid": cfg.agent_uaid(),
             "hcs_audit_topic_id": cfg.hcs_audit_topic_id,
             "pending_hcs_outbox": orch.ledger.pending_hcs_count(),
+            "daily_llm_calls_used": orch.ledger.get_daily_llm_usage(utc_day),
+            "daily_llm_calls_limit": cfg.max_daily_llm_calls,
         }
 
     @app.get("/api/v1/mandate")

@@ -52,3 +52,10 @@ class ScheduleApprovalError(SentinelError):
 
     http_status = 403
     error_code = "SCHEDULE_APPROVAL_DENIED"
+
+
+class DailyLlmBudgetExceededError(SentinelError):
+    """Raised when the daily live Gemini strategist call ceiling is reached."""
+
+    http_status = 429
+    error_code = "DAILY_LLM_BUDGET_EXCEEDED"

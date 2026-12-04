@@ -68,6 +68,8 @@ class SentinelSettings(BaseSettings):
     demo_guardian_pin: str = "sentinel-demo"
     demo_live_pin: str = ""  # Optional PIN gating live on-chain cycles; dry-run stays open
     max_cycles_per_minute: int = Field(default=6, ge=1, le=120)
+    max_daily_llm_calls: int = Field(default=150, ge=0, le=10_000)  # 0 = unlimited
+    operator_llm_reserve_calls: int = Field(default=50, ge=0, le=1_000)
     cors_allow_origins: str = "http://localhost:8501,http://127.0.0.1:8501"
 
     # Default mandate parameters (exact integer tinybars & bps; pinned window for stable hash)

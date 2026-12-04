@@ -58,6 +58,11 @@ CREATE TABLE IF NOT EXISTS hcs_outbox (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS daily_llm_usage (
+    utc_day TEXT PRIMARY KEY,
+    call_count INTEGER NOT NULL CHECK (call_count >= 0)
+);
 """
 
 
@@ -276,3 +281,32 @@ class SqliteLedgerRepository:
                 "SELECT COUNT(*) AS cnt FROM hcs_outbox WHERE status = 'PENDING_RETRY'"
             ).fetchone()
             return int(row["cnt"]) if row else 0
+
+    def get_daily_llm_usage(self, utc_day: str) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT call_count FROM daily_llm_usage WHERE utc_day = ?",
+                (utc_day,),
+            ).fetchone()
+            return int(row["call_count"]) if row else 0
+
+    def try_consume_daily_llm_budget(self, *, utc_day: str, limit: int) -> tuple[bool, int]:
+        """Atomically increment UTC-day live LLM counter if below limit."""
+        with self._connect(immediate=True) as conn:
+            row = conn.execute(
+                "SELECT call_count FROM daily_llm_usage WHERE utc_day = ?",
+                (utc_day,),
+            ).fetchone()
+            current = int(row["call_count"]) if row else 0
+            if current >= limit:
+                return False, current
+            new_count = current + 1
+            conn.execute(
+                """
+                INSERT INTO daily_llm_usage (utc_day, call_count)
+                VALUES (?, ?)
+                ON CONFLICT(utc_day) DO UPDATE SET call_count = excluded.call_count
+                """,
+                (utc_day, new_count),
+            )
+            return True, new_count

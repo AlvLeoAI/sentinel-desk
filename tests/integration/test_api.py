@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from sentinel_desk.adapters.hedera.mirror_node import FakeMirrorNodeClient
+from sentinel_desk.agent.strategist import FakeDeFiStrategist
 from sentinel_desk.api.app import create_app
 from sentinel_desk.config import SentinelSettings
 from sentinel_desk.domain.errors import InfrastructureUnavailableError
@@ -215,3 +216,66 @@ def test_api_dry_run_open_live_pin_gated_and_hcs_hydration(tmp_path: Path) -> No
     )
     assert allowed.status_code == 200
     assert allowed.json()["record"]["state"] == "SETTLED"
+
+
+def test_api_enforces_daily_llm_budget_with_operator_reserve(tmp_path: Path) -> None:
+    settings = SentinelSettings(
+        hedera_network="mock",
+        llm_mode="live",
+        db_path=str(tmp_path / "api_llm_cap.sqlite3"),
+        signal_oracle_url="http://testserver/x402/signal",
+        demo_live_pin="op-reserve-pin",
+        max_cycles_per_minute=20,
+        max_daily_llm_calls=2,
+        operator_llm_reserve_calls=1,
+    )
+    app = create_app(settings=settings)
+    # Swap live ADK adapter for offline FakeDeFiStrategist while keeping llm_mode="live" active
+    app.state.orchestrator.strategist = FakeDeFiStrategist()
+    client = TestClient(app)
+
+    # 1. Public Dry-Run uses up the 2-call public daily cap
+    assert client.post("/api/v1/cycles/run", json={"dry_run": True}).status_code == 200
+    assert client.post("/api/v1/cycles/run", json={"dry_run": True}).status_code == 200
+    cap_hit = client.post("/api/v1/cycles/run", json={"dry_run": True})
+    assert cap_hit.status_code == 429
+    assert cap_hit.json()["error_code"] == "DAILY_LLM_BUDGET_EXCEEDED"
+
+    ready = client.get("/health/ready").json()
+    assert ready["daily_llm_calls_used"] == 2
+    assert ready["daily_llm_calls_limit"] == 2
+
+    # 2. Operator with valid PIN can still draw +1 call from operator reserve
+    op_run = client.post(
+        "/api/v1/cycles/run",
+        json={
+            "idempotency_key": "op-reserve-1",
+            "dry_run": False,
+            "operator_pin": "op-reserve-pin",
+        },
+    )
+    assert op_run.status_code == 200
+
+    # 3. Idempotent replay does not consume extra budget
+    replay = client.post(
+        "/api/v1/cycles/run",
+        json={
+            "idempotency_key": "op-reserve-1",
+            "dry_run": False,
+            "operator_pin": "op-reserve-pin",
+        },
+    )
+    assert replay.status_code == 200
+    assert "IDEMPOTENT_REPLAY" in replay.json()["warnings"]
+
+    # 4. Once operator reserve (+1) is exhausted, even operator hits 429 cleanly
+    op_cap = client.post(
+        "/api/v1/cycles/run",
+        json={
+            "idempotency_key": "op-reserve-2",
+            "dry_run": False,
+            "operator_pin": "op-reserve-pin",
+        },
+    )
+    assert op_cap.status_code == 429
+    assert op_cap.json()["error_code"] == "DAILY_LLM_BUDGET_EXCEEDED"
