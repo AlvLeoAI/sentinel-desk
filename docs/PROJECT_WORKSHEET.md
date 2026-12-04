@@ -45,7 +45,7 @@ An agent that trades needs a signing key, and a model that holds a key can be ar
 
 ## Testing and Evidence (Layer 5)
 
-- 130 offline cases on every push, with sockets blocked, plus lint and strict typing on the domain core.
+- 135 offline cases on every push, with sockets blocked, plus lint and strict typing on the domain core.
 - Verified on Testnet: an autonomous swap, a Guardian-approved swap, a guardrail block, a heartbeat tick firing a live cycle, and an operator stop deleting a pending tick.
 
 ## Security and Operations (Layer 6)
@@ -60,7 +60,6 @@ An agent that trades needs a signing key, and a model that holds a key can be ar
 | Keys are environment variables of one service | The two-key split is real on-chain and thin off-chain |
 | No evaluation set for the prompt | A prompt or model change is checked by hand |
 | Nothing re-sends queued audit messages | A failed anchor stays unanchored |
-| Cold-start history is 25 topic messages | The 24h spend window can undercount after a restart |
 | One instance, one SQLite file | Not designed for parallel desks |
 | Buys only, one pair, Testnet | Not yet a complete trading system |
 

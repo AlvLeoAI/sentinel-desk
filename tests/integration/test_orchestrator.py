@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -21,7 +21,13 @@ from sentinel_desk.domain.errors import (
     ScheduleApprovalError,
     SimulationOnlyParameterError,
 )
-from sentinel_desk.domain.models import CycleState, ExecutionStatus, MarketRegime, Verdict
+from sentinel_desk.domain.models import (
+    CycleState,
+    ExecutionStatus,
+    MarketRegime,
+    RuleId,
+    Verdict,
+)
 from sentinel_desk.services.orchestrator import SentinelOrchestrator
 from sentinel_desk.storage.sqlite_ledger import SqliteLedgerRepository
 from tests.conftest import FIXED_NOW
@@ -205,3 +211,78 @@ async def test_autonomous_cycle_runs_without_an_operator_order(tmp_path: Path) -
     assert res.record.proposal.strategist_dissent is False
     assert res.record.decision.verdict == Verdict.APPROVED
     assert res.record.state == CycleState.SETTLED
+
+
+def _audit_message(seq: int, at: datetime, *, cycle_id: str, hbar: float) -> dict[str, object]:
+    return {
+        "sequence_number": seq,
+        "consensus_timestamp": f"{int(at.timestamp())}.000000000",
+        "payload": {
+            "p": "sentinel-desk-audit-v1",
+            "cycle_id": cycle_id,
+            "verdict": "APPROVED",
+            "state": "SETTLED",
+            "amount_in": int(hbar * 100_000_000),
+            "rules": [],
+        },
+    }
+
+
+def _tick_message(seq: int, at: datetime) -> dict[str, object]:
+    return {
+        "sequence_number": seq,
+        "consensus_timestamp": f"{int(at.timestamp())}.000000000",
+        "payload": {"p": "sentinel-desk-tick-v1", "tick": seq},
+    }
+
+
+async def test_cold_start_spend_window_counts_swaps_buried_under_many_messages(
+    tmp_path: Path,
+) -> None:
+    """After a restart the ledger is empty, so the 24h spend comes from the audit topic.
+
+    Nine 5 HBAR swaps sit beneath 60 heartbeat tick messages. A reader capped at the last 25
+    messages would see none of them and let the window limit be exceeded.
+    """
+    orch = _make_orchestrator(tmp_path)
+    first_swap_at = FIXED_NOW - timedelta(hours=20)
+    swaps = [
+        _audit_message(i + 1, first_swap_at + timedelta(minutes=i), cycle_id=f"old-{i}", hbar=5)
+        for i in range(9)
+    ]
+    ticks = [_tick_message(100 + i, FIXED_NOW - timedelta(minutes=120 - i)) for i in range(60)]
+    newest_first = list(reversed(swaps + ticks))
+
+    async def history_since(_topic: str, *, since_utc: datetime, max_pages: int = 20):
+        _ = max_pages
+        return [
+            m for m in newest_first if float(str(m["consensus_timestamp"])) >= since_utc.timestamp()
+        ]
+
+    orch.mirror_node.fetch_topic_messages_since = history_since  # type: ignore[attr-defined]
+
+    recent = await orch.list_merged_recent_swaps(
+        token_in="0.0.15058", since_utc=FIXED_NOW - timedelta(hours=24)
+    )
+    assert sum(s.amount_in_base_units for s in recent) == 4_500_000_000  # 45 of 50 HBAR
+
+    # 45 HBAR already spent: a 10 HBAR trade would reach 55 and must be declined by R5.
+    blocked = await orch.run_cycle(idempotency_key="after-restart", scenario_hint="refer_large")
+    assert blocked.record.decision.verdict == Verdict.DECLINED
+    assert RuleId.R5_ROLLING_WINDOW_CAP in [f.rule_id for f in blocked.record.decision.findings]
+    assert blocked.record.swap_result is None
+    assert blocked.record.schedule_result is None
+
+
+async def test_cycle_fails_closed_when_spend_history_cannot_be_read(tmp_path: Path) -> None:
+    orch = _make_orchestrator(tmp_path)
+
+    async def broken_history(_topic: str, *, since_utc: datetime, max_pages: int = 20):
+        _ = (since_utc, max_pages)
+        raise InfrastructureUnavailableError("topic history down", dependency="mirror_node")
+
+    orch.mirror_node.fetch_topic_messages_since = broken_history  # type: ignore[attr-defined]
+    with pytest.raises(InfrastructureUnavailableError, match="topic history down"):
+        await orch.run_cycle(idempotency_key="no-history", scenario_hint="approved_dca")
+    # Limits could not be evaluated, so nothing was reserved or spent.
+    assert orch.ledger.list_cycles() == ()

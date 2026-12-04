@@ -12,6 +12,30 @@ import httpx
 from sentinel_desk.domain.errors import InfrastructureUnavailableError, MirrorNodeStaleError
 from sentinel_desk.domain.models import HederaEntityId, MirrorAccountSnapshot
 
+TOPIC_MESSAGES_PAGE_LIMIT = 100
+
+
+def _decode_topic_messages(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Decode base64 HCS message bodies into JSON payloads (raw body kept when not JSON)."""
+    decoded: list[dict[str, Any]] = []
+    for item in items:
+        raw_b64 = item.get("message", "")
+        parsed: Any
+        try:
+            text = base64.b64decode(raw_b64).decode("utf-8", errors="replace")
+            parsed = json.loads(text)
+        except Exception:
+            parsed = {"raw": raw_b64}
+        decoded.append(
+            {
+                "sequence_number": item.get("sequence_number"),
+                "consensus_timestamp": item.get("consensus_timestamp"),
+                "running_hash": item.get("running_hash"),
+                "payload": parsed,
+            }
+        )
+    return decoded
+
 
 def _parse_hedera_timestamp(ts_raw: str) -> datetime:
     """Parse Hedera consensus timestamp 'seconds.nanoseconds' to UTC datetime."""
@@ -142,25 +166,62 @@ class LiveMirrorNodeClient:
                 items = resp.json().get("messages") or []
         except Exception:
             return []
+        return _decode_topic_messages(items)
 
-        decoded: list[dict[str, Any]] = []
-        for item in items:
-            raw_b64 = item.get("message", "")
-            parsed: Any
-            try:
-                text = base64.b64decode(raw_b64).decode("utf-8", errors="replace")
-                parsed = json.loads(text)
-            except Exception:
-                parsed = {"raw": raw_b64}
-            decoded.append(
-                {
-                    "sequence_number": item.get("sequence_number"),
-                    "consensus_timestamp": item.get("consensus_timestamp"),
-                    "running_hash": item.get("running_hash"),
-                    "payload": parsed,
-                }
+    async def fetch_topic_messages_since(
+        self,
+        topic_id: HederaEntityId,
+        *,
+        since_utc: datetime,
+        max_pages: int = 20,
+    ) -> list[dict[str, Any]]:
+        """Every topic message since `since_utc`, newest first, or an error.
+
+        Spend limits are rebuilt from this, so it never returns a partial history: a failed
+        page or a window longer than `max_pages` raises instead of undercounting.
+        """
+        path: str | None = f"/api/v1/topics/{topic_id}/messages"
+        params: dict[str, str] | None = {
+            "timestamp": f"gte:{int(since_utc.timestamp())}.000000000",
+            "order": "desc",
+            "limit": str(TOPIC_MESSAGES_PAGE_LIMIT),
+        }
+        items: list[dict[str, Any]] = []
+        try:
+            async with httpx.AsyncClient(
+                base_url=self.base_url,
+                timeout=self.timeout_seconds,
+                headers={"User-Agent": "SentinelDesk/0.1"},
+                transport=self._transport,
+            ) as client:
+                for _page in range(max_pages):
+                    if path is None:
+                        break
+                    resp = await client.get(path, params=params)
+                    if resp.status_code != 200:
+                        raise InfrastructureUnavailableError(
+                            f"Mirror Node topic history returned HTTP {resp.status_code}",
+                            dependency="mirror_node",
+                        )
+                    body = resp.json()
+                    items.extend(body.get("messages") or [])
+                    # `links.next` already carries the full query string for the next page.
+                    path = (body.get("links") or {}).get("next")
+                    params = None
+        except InfrastructureUnavailableError:
+            raise
+        except Exception as exc:
+            raise InfrastructureUnavailableError(
+                f"Mirror Node topic history error: {exc}",
+                dependency="mirror_node",
+            ) from exc
+        if path is not None:
+            raise InfrastructureUnavailableError(
+                f"Audit topic holds more than {max_pages * TOPIC_MESSAGES_PAGE_LIMIT} messages "
+                "in the spend window; refusing to rebuild limits from a partial history.",
+                dependency="mirror_node",
             )
-        return decoded
+        return _decode_topic_messages(items)
 
 
 class FakeMirrorNodeClient:
@@ -206,3 +267,20 @@ class FakeMirrorNodeClient:
     ) -> list[dict[str, Any]]:
         _ = (topic_id, limit)
         return []
+
+    async def fetch_topic_messages_since(
+        self,
+        topic_id: HederaEntityId,
+        *,
+        since_utc: datetime,
+        max_pages: int = 20,
+    ) -> list[dict[str, Any]]:
+        _ = max_pages
+        if self.fail_with is not None:
+            raise self.fail_with
+        cutoff = since_utc.timestamp()
+        return [
+            msg
+            for msg in await self.fetch_topic_messages(topic_id, limit=25)
+            if float(str(msg.get("consensus_timestamp") or 0)) >= cutoff
+        ]

@@ -9,7 +9,7 @@ Every claim below carries one of three labels, so a reader can tell evidence fro
 | Label | Meaning |
 | :--- | :--- |
 | **Verified** | Observed on Hedera Testnet or against a live service, with the transaction or measurement cited |
-| **Tested** | Covered by the offline suite (130 test cases, no network) but not exercised live |
+| **Tested** | Covered by the offline suite (135 test cases, no network) but not exercised live |
 | **Planned** | Not built. Listed so the gap is visible |
 
 ---
@@ -43,7 +43,7 @@ Design choices follow this order, worst first:
 | **H1** | The model has no authority: no tools, no keys, typed output only | `test_adk_strategist_enforces_zero_tools_and_no_history` | Tested; Verified in every live cycle |
 | **H2** | `domain/` imports no network, database, LLM, or wall clock | `test_domain_has_no_forbidden_imports_or_wall_clock_calls`, `test_domain_runs_under_runtime_import_blocker` | Tested |
 | **H3** | Money is integer base units; floats are rejected at the boundary | `test_float_money_is_rejected_at_domain_boundary` | Tested |
-| **H4** | Infrastructure failure is never a verdict | `test_fault_injection_mirror_failure_raises_503_not_declined`, `test_mirror_node_stale_head_raises_503`, `test_dry_run_fails_closed_when_pool_history_is_unavailable` | Tested |
+| **H4** | Infrastructure failure is never a verdict | `test_fault_injection_mirror_failure_raises_503_not_declined`, `test_mirror_node_stale_head_raises_503`, `test_cycle_fails_closed_when_spend_history_cannot_be_read` | Tested |
 | **H5** | Most restrictive outcome wins: `DECLINED > REFER > APPROVED` | `test_r4_hard_per_trade_cap_declines_even_when_refer_also_fires`, `test_strategist_dissent_never_softens_a_declined_trade` | Tested; Verified (HCS seq #13) |
 | **H6** | A trade above the Tier-1 cap cannot be funded without the Guardian key | `test_r7_high_value_trade_refers_to_guardian_schedule` | Verified ([schedule `0.0.11729605`](https://hashscan.io/testnet/schedule/0.0.11729605)) |
 | **H7** | A cycle is reserved before it dispatches, and an idempotency key runs once | `test_sqlite_ledger_round_trip_and_idempotency_conflict`, `test_same_tick_is_never_run_twice` | Tested |
@@ -60,7 +60,7 @@ Design choices follow this order, worst first:
 | Cycle latency | 14.5–20 s end to end with Gemini 4 Neon; about 4 s of that is non-LLM reads | 9 Dry-Run cycles, local and public |
 | Heartbeat punctuality | Tick executed 0.06 s after its scheduled consensus time | [schedule `0.0.11729023`](https://hashscan.io/testnet/schedule/0.0.11729023) |
 | Cost per cycle | `0.01 HBAR` signal, Hedera fees for 2–7 transactions, one model call | Model cost is an estimate (1–2 US cents), not read from billing |
-| Offline suite | 130 cases in about 7 s, sockets blocked | CI on every push |
+| Offline suite | 135 cases in about 7 s, sockets blocked | CI on every push |
 | Spend bounds | Tier-1 `5 HBAR`, per-trade `25 HBAR`, rolling 24h `50 HBAR`, slippage `150 bps`, impact `200 bps` | `config.py` defaults |
 
 Nothing here has been load tested. Every figure comes from one desk run by one operator.
@@ -175,7 +175,7 @@ In this deployment both keys are environment variables of the same service behin
 
 **Known gaps here.**
 - **Nothing drains `hcs_outbox`.** A queued audit message stays queued; `/health/ready` reports the count but no worker re-submits it (Planned).
-- **Cold-start history is the last 25 topic messages.** The rolling 24h spend is rebuilt from them, so on a busy topic a restart can undercount earlier swaps. Heartbeat tick messages share the topic and use up that window faster. Local runs are unaffected because SQLite persists (Planned: page by time, or give ticks their own topic).
+- **Cold-start spend history has a ceiling.** After a restart the rolling 24h spend is rebuilt from the audit topic by time window, paging through every message. Beyond 2,000 messages in the window the read is refused and the cycle fails with `503` rather than rule on a partial history. Heartbeat ticks share the topic, so a separate tick topic is the way to raise that ceiling (Planned).
 - **Single writer.** One instance and one SQLite file; concurrency rests on `BEGIN IMMEDIATE` reservations, not on a design for parallel desks.
 
 ---
@@ -184,7 +184,7 @@ In this deployment both keys are environment variables of the same service behin
 
 ### 5.1 Offline suite
 
-130 cases, no network, about 7 s, on every push with `ruff` and `mypy --strict` on `domain/`.
+135 cases, no network, about 7 s, on every push with `ruff` and `mypy --strict` on `domain/`.
 
 | Level | What it covers |
 | :--- | :--- |
@@ -202,6 +202,7 @@ In this deployment both keys are environment variables of the same service behin
 | Heartbeat tick fires a live cycle | [schedule `0.0.11729023`](https://hashscan.io/testnet/schedule/0.0.11729023) executed on time, cycle held, HCS seq #16 |
 | Operator stop deletes a pending tick | [schedule `0.0.11729579`](https://hashscan.io/testnet/schedule/0.0.11729579), `ScheduleDelete` succeeded before execution |
 | Signal measured from pool history | 51–58 `Sync` events over 24h read from the Mirror Node |
+| Spend window rebuilt from the audit topic | With an empty ledger, 7 swaps totalling 45 HBAR recovered from 19 topic messages, matching the local ledger |
 | Public deployment | Dry-Run cycle answered by Gemini 4 Neon in 14.5 s, no fallback in the service log |
 
 One tick ([`0.0.11729051`](https://hashscan.io/testnet/schedule/0.0.11729051)) executed six seconds before an operator stop reached it. No cycle ran for it, and that case is now reported instead of being shown as deleted.
@@ -237,7 +238,7 @@ One tick ([`0.0.11729051`](https://hashscan.io/testnet/schedule/0.0.11729051)) e
 | :--- | :--- | :--- |
 | More cycles per desk | Model latency (15–20 s) and the daily model budget | A faster model for routine holds; reserve the larger one for orders and trades |
 | More desks | One SQLite file and one instance | A real database with per-desk locks; the domain core does not change |
-| Busier audit topic | 25-message cold-start window | Time-paged hydration or a separate tick topic |
+| Busier audit topic | Cold-start spend history is refused past 2,000 messages in 24h | A separate topic for heartbeat ticks |
 | Public traffic | Mirror Node rate limits; every Dry-Run cycle is a paid model call | Cache pool history beyond 30 s; lower the public budget |
 | Heartbeat in the cloud | Needs an always-on instance | Keep the tick on Hedera and have a scheduler call a poll endpoint, or move the tick to a scheduled contract call |
 
@@ -270,4 +271,4 @@ These were found by checking the running system against its own claims. Each is 
 | The ledger showed the wrong fill | The slippage floor was stored as the amount received | The fill is read from the swap receipt |
 | The first tick lookup failed | The Mirror Node had not indexed the new schedule | "Not indexed yet" is treated as "not executed yet" |
 | Audit retries are never sent | `hcs_outbox` has no worker | **Open** |
-| Cold-start history can undercount | Only the last 25 topic messages are read | **Open** |
+| Cold-start history could undercount spend | Only the last 25 topic messages were read, and a failed read counted as zero | The topic is paged by time window; a failed or oversized read fails the cycle |

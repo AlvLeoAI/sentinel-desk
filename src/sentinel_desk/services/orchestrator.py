@@ -110,6 +110,10 @@ class SentinelOrchestrator:
             self.settings.hcs_audit_topic_id,
             limit=limit,
         )
+        return self._summarize_hcs_messages(raw_msgs)
+
+    def _summarize_hcs_messages(self, raw_msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Fold decoded audit messages (newest first) into one summary per cycle."""
         by_cycle: dict[str, dict[str, Any]] = {}
         # Process oldest -> newest so GUARDIAN_SCHEDULE_EXECUTED updates earlier REFER entry
         for msg in reversed(raw_msgs):
@@ -174,12 +178,24 @@ class SentinelOrchestrator:
         token_in: HederaEntityId,
         since_utc: datetime,
     ) -> tuple[HistoricalSwap, ...]:
-        """Merge SQLite WAL swaps with HCS Mirror Node history so cold starts preserve R5/R6."""
+        """Merge SQLite WAL swaps with HCS Mirror Node history so cold starts preserve R5/R6.
+
+        The HCS side is read by time window, not by message count, and fails closed: limits are
+        never evaluated against a history that may be missing swaps.
+        """
         local_swaps = list(
             self.ledger.list_recent_swaps(token_in=token_in, since_utc=since_utc)
         )
         seen = {s.cycle_id for s in local_swaps}
-        hcs_records = await self.fetch_hydrated_hcs_records(limit=25)
+        if hasattr(self.mirror_node, "fetch_topic_messages_since"):
+            hcs_records = self._summarize_hcs_messages(
+                await self.mirror_node.fetch_topic_messages_since(
+                    self.settings.hcs_audit_topic_id,
+                    since_utc=since_utc,
+                )
+            )
+        else:
+            hcs_records = await self.fetch_hydrated_hcs_records(limit=25)
         for item in hcs_records:
             cid = str(item.get("cycle_id") or "")
             if not cid or cid in seen:

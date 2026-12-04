@@ -73,3 +73,85 @@ async def test_mirror_node_http_500_raises_infrastructure_error() -> None:
             expected_tokens=(SAUCE_ID,),
             now_utc=FIXED_NOW,
         )
+
+
+def _topic_message(seq: int, ts: str, payload: dict[str, object]) -> dict[str, object]:
+    import base64
+    import json
+
+    return {
+        "sequence_number": seq,
+        "consensus_timestamp": ts,
+        "running_hash": "hash",
+        "message": base64.b64encode(json.dumps(payload).encode()).decode(),
+    }
+
+
+async def test_topic_history_since_follows_every_page_and_decodes_payloads() -> None:
+    seen: list[httpx.URL] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url)
+        if "page=2" not in str(request.url):
+            return httpx.Response(
+                200,
+                json={
+                    "messages": [_topic_message(3, "300.0", {"cycle_id": "c3"})],
+                    "links": {"next": "/api/v1/topics/0.0.7000003/messages?page=2"},
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "messages": [
+                    _topic_message(2, "200.0", {"cycle_id": "c2"}),
+                    _topic_message(1, "100.0", {"cycle_id": "c1"}),
+                ],
+                "links": {"next": None},
+            },
+        )
+
+    client = LiveMirrorNodeClient("https://mirror.invalid", transport=httpx.MockTransport(handler))
+    messages = await client.fetch_topic_messages_since("0.0.7000003", since_utc=FIXED_NOW)
+
+    assert [m["sequence_number"] for m in messages] == [3, 2, 1]
+    assert messages[0]["payload"] == {"cycle_id": "c3"}
+    first = seen[0]
+    assert first.params["timestamp"] == f"gte:{int(FIXED_NOW.timestamp())}.000000000"
+    assert first.params["limit"] == "100"
+    assert len(seen) == 2
+
+
+async def test_topic_history_since_fails_closed_on_a_bad_page() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "page=2" in str(request.url):
+            return httpx.Response(503, json={})
+        return httpx.Response(
+            200,
+            json={
+                "messages": [_topic_message(3, "300.0", {"cycle_id": "c3"})],
+                "links": {"next": "/api/v1/topics/0.0.7000003/messages?page=2"},
+            },
+        )
+
+    client = LiveMirrorNodeClient("https://mirror.invalid", transport=httpx.MockTransport(handler))
+    # A partial history would undercount spend, so one failed page fails the whole read.
+    with pytest.raises(InfrastructureUnavailableError, match="HTTP 503"):
+        await client.fetch_topic_messages_since("0.0.7000003", since_utc=FIXED_NOW)
+
+
+async def test_topic_history_since_refuses_a_window_longer_than_the_page_cap() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "messages": [_topic_message(1, "100.0", {"cycle_id": "c1"})],
+                "links": {"next": "/api/v1/topics/0.0.7000003/messages?page=next"},
+            },
+        )
+
+    client = LiveMirrorNodeClient("https://mirror.invalid", transport=httpx.MockTransport(handler))
+    with pytest.raises(InfrastructureUnavailableError, match="partial history"):
+        await client.fetch_topic_messages_since(
+            "0.0.7000003", since_utc=FIXED_NOW, max_pages=2
+        )
