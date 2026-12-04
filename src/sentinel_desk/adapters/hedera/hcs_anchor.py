@@ -13,6 +13,7 @@ from hiero_sdk_python import (
     TopicMessageSubmitTransaction,
 )
 
+from sentinel_desk.adapters.hedera.receipts import require_success
 from sentinel_desk.domain.errors import NetworkGuardError
 from sentinel_desk.domain.models import HederaEntityId, Identifier, canonical_json, sha256_digest
 from sentinel_desk.domain.ports import HcsAnchorResult, HcsIdentityManifest
@@ -71,6 +72,8 @@ class LiveTestnetHcsAnchorClient:
                 message=message,
             )
             receipt = tx.execute(client)
+            # A rejected message was never anchored; raising sends it to the retry outbox.
+            require_success(receipt.status, "the HCS audit message", dependency="hcs")
             seq = int(receipt.topic_sequence_number or 0)
             tx_id = str(receipt.transaction_id) if receipt.transaction_id else None
             return seq, tx_id

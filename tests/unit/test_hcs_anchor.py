@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
+from hiero_sdk_python import ResponseCode
 
 from sentinel_desk.adapters.hedera.hcs_anchor import (
     FakeHcsAnchorClient,
@@ -59,3 +62,58 @@ async def test_fake_hcs_timeout_returns_pending_retry() -> None:
     )
     assert res.status == "PENDING_RETRY"
     assert res.sequence_number is None
+
+
+def _live_anchor_with_receipt(
+    monkeypatch: pytest.MonkeyPatch, *, status: int
+) -> LiveTestnetHcsAnchorClient:
+    """Live anchor whose SDK submit returns a scripted receipt instead of hitting Testnet."""
+    module = "sentinel_desk.adapters.hedera.hcs_anchor"
+    receipt = SimpleNamespace(
+        status=status,
+        topic_sequence_number=21,
+        transaction_id="0.0.7000001@1796400000.000000001",
+    )
+
+    class _ScriptedSubmit:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def execute(self, _client: object) -> SimpleNamespace:
+            return receipt
+
+    monkeypatch.setattr(
+        f"{module}.build_testnet_client", lambda *_a: SimpleNamespace(close=lambda: None)
+    )
+    monkeypatch.setattr(f"{module}.TopicMessageSubmitTransaction", _ScriptedSubmit)
+    return LiveTestnetHcsAnchorClient(
+        network="testnet",
+        topic_id="0.0.7000003",
+        operator_account_id=AGENT_ID,
+        operator_private_key="0x" + "11" * 32,
+    )
+
+
+async def test_live_hcs_message_rejected_by_hedera_is_not_reported_as_anchored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    anchor = _live_anchor_with_receipt(
+        monkeypatch, status=int(ResponseCode.INSUFFICIENT_PAYER_BALANCE)
+    )
+    result = await anchor.anchor_decision(
+        cycle_id="cyc-hcs-1", agent_uaid="uaid:test", payload={"verdict": "APPROVED"}
+    )
+    assert result.status == "PENDING_RETRY"
+    assert result.sequence_number is None
+    assert "INSUFFICIENT_PAYER_BALANCE" in (result.retry_reason or "")
+
+
+async def test_live_hcs_message_accepted_by_hedera_is_anchored_with_its_sequence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    anchor = _live_anchor_with_receipt(monkeypatch, status=int(ResponseCode.SUCCESS))
+    result = await anchor.anchor_decision(
+        cycle_id="cyc-hcs-1", agent_uaid="uaid:test", payload={"verdict": "APPROVED"}
+    )
+    assert result.status == "ANCHORED"
+    assert result.sequence_number == 21

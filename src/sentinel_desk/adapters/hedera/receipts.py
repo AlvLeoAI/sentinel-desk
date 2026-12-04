@@ -7,7 +7,7 @@ from hiero_sdk_python import ResponseCode
 from sentinel_desk.domain.errors import InfrastructureUnavailableError
 
 
-def require_success(status: object, action: str) -> None:
+def require_success(status: object, action: str, *, dependency: str = "hedera_schedule") -> None:
     """Raise unless a receipt reports SUCCESS.
 
     `Transaction.execute()` in hiero-sdk-python returns the receipt of a rejected transaction
@@ -22,5 +22,5 @@ def require_success(status: object, action: str) -> None:
         name = f"status {code}"
     raise InfrastructureUnavailableError(
         f"Hedera rejected {action}: {name}",
-        dependency="hedera_schedule",
+        dependency=dependency,
     )

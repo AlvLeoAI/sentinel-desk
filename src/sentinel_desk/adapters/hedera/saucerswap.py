@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -42,6 +43,43 @@ SAUCERSWAP_V1_ROUTER_ABI: list[dict[str, Any]] = [
         "outputs": [{"name": "amounts", "type": "uint256[]"}],
     },
 ]
+
+
+# keccak256("Transfer(address,address,uint256)")
+ERC20_TRANSFER_TOPIC0 = "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+
+
+def _hex(value: object) -> str:
+    """Lowercase hex without `0x` for a str, bytes, or HexBytes log field."""
+    raw = value.hex() if isinstance(value, (bytes, bytearray)) else str(value)
+    return raw.lower().removeprefix("0x")
+
+
+def received_amount_from_logs(
+    logs: Sequence[Mapping[str, Any]],
+    *,
+    token_out_address: str,
+    recipient_address: str,
+) -> int | None:
+    """Sum the `token_out` Transfer events that credit `recipient` in a swap receipt.
+
+    Returns None when the receipt carries no such event, so the caller never mistakes a
+    missing log for a zero fill.
+    """
+    token = _hex(token_out_address)
+    recipient = _hex(recipient_address)
+    total: int | None = None
+    for log in logs:
+        topics = [_hex(t) for t in (log.get("topics") or [])]
+        if len(topics) < 3 or topics[0] != ERC20_TRANSFER_TOPIC0:
+            continue
+        if _hex(log.get("address", "")) != token or topics[2][-40:] != recipient:
+            continue
+        data = _hex(log.get("data", ""))
+        if not data:
+            continue
+        total = (total or 0) + int(data, 16)
+    return total
 
 
 def entity_id_to_evm_address(entity_id: str) -> str:
@@ -260,15 +298,34 @@ class SaucerSwapV1SwapClient:
         tx_hash = "0x" + tx_hash_bytes.hex().removeprefix("0x")
         receipt = w3.eth.wait_for_transaction_receipt(tx_hash_bytes, timeout=30)
         succeeded = int(receipt.get("status", 0)) == 1
+        amount_out = 0
+        detail: str | None = None
+        if succeeded:
+            # Record what the pool actually paid out, not the slippage floor we would accept.
+            received = received_amount_from_logs(
+                receipt.get("logs") or [],
+                token_out_address=path[1],
+                recipient_address=acct.address,
+            )
+            if received is None:
+                amount_out = min_amount_out_base_units
+                detail = (
+                    "Received amount not found in the receipt logs; "
+                    "recorded the guaranteed minimum instead."
+                )
+            else:
+                amount_out = received
+        else:
+            detail = "EVM transaction reverted on SaucerSwap router."
         return SwapExecutionResult(
             tx_hash=tx_hash,
             status="SETTLED" if succeeded else "FAILED",
             amount_in_base_units=proposal.amount_in_base_units,
-            amount_out_base_units=min_amount_out_base_units if succeeded else 0,
+            amount_out_base_units=amount_out,
             router_id=proposal.router_id,
             executed_at=now_utc,
             hashscan_url=f"https://hashscan.io/testnet/transaction/{tx_hash}",
-            error_detail=None if succeeded else "EVM transaction reverted on SaucerSwap router.",
+            error_detail=detail,
         )
 
     async def execute_swap(
