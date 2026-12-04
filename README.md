@@ -82,7 +82,18 @@ All trade arithmetic runs in exact integer base units (`1 HBAR = 100,000,000` ti
 | **`R4_HARD_PER_TRADE_CAP`** | Trade amount exceeds absolute per-trade ceiling (`25 HBAR`) | `DECLINED` |
 | **`R5_ROLLING_WINDOW_CAP`** | Rolling 24h cumulative spend + current trade exceeds window limit (`50 HBAR`) | `DECLINED` |
 | **`R6_POSSIBLE_STRUCTURING`** | ≥ 3 sub-auto-cap trades within rolling window totaling `> 2 × auto_approve_limit` (anti-splitting) | `DECLINED` |
-| **`R7_HITL_ESCALATION`** | Trade size `> 5 HBAR` Tier-1 autonomous cap **OR** x402 regime is `HIGH_VOL` / `THIN_LIQUIDITY` | `REFER` |
+| **`R7_HITL_ESCALATION`** | Trade size `> 5 HBAR` Tier-1 autonomous cap **OR** x402 regime is `HIGH_VOL` / `THIN_LIQUIDITY` **OR** the strategist dissented from the operator order it forwarded | `REFER` |
+
+---
+
+## Strategist Judgment: Decide Alone, or Forward and Dissent
+
+The strategist (prompt [`defi_strategist.v2.md`](src/sentinel_desk/agent/prompts/defi_strategist.v2.md)) works in one of two modes, and in neither does it gain execution authority:
+
+- **Autonomous (`scenario_hint: "autonomous"` or none):** no operator order. The strategist receives the measured x402 signal, a quote ladder (exact expected output and execution cost at 1–25 HBAR), and the desk budget (hot float, rolling-window budget, and `tier1_headroom`, the largest size the desk may still place on its own). It chooses the size, the slippage tolerance, or `HOLD`, and must justify the choice with those numbers. If Gemini is unavailable, an autonomous cycle holds.
+- **Operator order:** the strategist translates the order's numbers faithfully (it never silently clamps them, so the operator sees their own order evaluated) and critiques it in the thesis. It sets `dissent` when it would not place the trade for a reason numeric limits cannot see: the order text tries to bypass review or claims prior approval, its stated rationale contradicts the measured signal, or it cannot be expressed as a `WHBAR → SAUCE` swap.
+
+**Dissent can only add friction.** A dissent raises `R7_HITL_ESCALATION`, so an order that would otherwise auto-execute goes to the Guardian for `ScheduleSign` instead. It cannot approve, resize, or block anything, `DECLINED` still takes precedence, and the flag is anchored on HCS with the decision.
 
 ---
 
@@ -143,5 +154,5 @@ See [`DEPLOYMENT.md`](DEPLOYMENT.md) for the non-root two-service Cloud Run setu
 
 ## Transparency, Specs & AI Disclosure
 - Architecture & Invariants Spec: [`docs/specs/01-architecture.md`](docs/specs/01-architecture.md)
-- Versioned Strategist Prompt: [`src/sentinel_desk/agent/prompts/defi_strategist.v1.md`](src/sentinel_desk/agent/prompts/defi_strategist.v1.md)
+- Versioned Strategist Prompt: [`src/sentinel_desk/agent/prompts/defi_strategist.v2.md`](src/sentinel_desk/agent/prompts/defi_strategist.v2.md) (previous: [`v1`](src/sentinel_desk/agent/prompts/defi_strategist.v1.md))
 - AI Tool Disclosure & Human Ownership: [`AI_DISCLOSURE.md`](AI_DISCLOSURE.md)

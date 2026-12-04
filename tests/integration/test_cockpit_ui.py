@@ -132,3 +132,38 @@ def test_cockpit_ui_live_pin_gate_clears_stale_result_and_shows_403_banner(
         assert not at.exception
         # Schedule is now executed and queue is back to 0 pending live schedules
         assert not any(b.label == "✍️ Guardian Co-Sign" for b in at.button)
+
+
+def test_cockpit_ui_autonomous_cycle_and_strategist_dissent_escalation(tmp_path: Path) -> None:
+    settings = SentinelSettings(
+        hedera_network="mock",
+        llm_mode="fake",
+        db_path=str(tmp_path / "ui_judgment.sqlite3"),
+        signal_oracle_url="http://testserver/x402/signal",
+    )
+    client = TestClient(create_app(settings=settings))
+    get_fn, post_fn = _patch_httpx_to_testclient(client)
+
+    def page_text(at: AppTest) -> str:
+        blocks = [*at.info, *at.success, *at.warning, *at.markdown]
+        return "\n".join(str(b.value) for b in blocks)
+
+    with patch("httpx.get", side_effect=get_fn), patch("httpx.post", side_effect=post_fn):
+        at = AppTest.from_file(COCKPIT_PATH, default_timeout=15)
+        at.run()
+        assert not at.exception
+
+        # 1. Autonomous cycle: no operator order is sent, the strategist proposes on its own.
+        next(b for b in at.button if "Autonomous Cycle" in b.label).click().run()
+        assert not at.exception
+        assert "APPROVED" in page_text(at)
+        assert "Strategist Dissent" not in page_text(at)
+
+        # 2. An operator order the strategist dissents from is escalated to the Guardian.
+        at.text_input[0].set_value("dissent_order")
+        next(b for b in at.button if b.label == "Run Instruction").click().run()
+        assert not at.exception
+        text = page_text(at)
+        assert "REFER" in text
+        assert "strategist dissented from the operator order" in text
+        assert "Strategist Dissent (escalated to Guardian)" in text

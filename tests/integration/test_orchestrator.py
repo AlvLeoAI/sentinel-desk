@@ -179,3 +179,29 @@ async def test_fault_injection_hcs_timeout_returns_degraded_and_enqueues_outbox(
     assert res.execution_status == ExecutionStatus.DEGRADED
     assert "HCS_ANCHOR_PENDING_RETRY" in res.warnings
     assert orch.ledger.pending_hcs_count() == 1
+
+
+async def test_strategist_dissent_escalates_small_order_to_guardian_and_is_anchored(
+    tmp_path: Path,
+) -> None:
+    orch = _make_orchestrator(tmp_path)
+    res = await orch.run_cycle(idempotency_key="dissent-1", scenario_hint="dissent_order")
+
+    assert res.record.proposal.strategist_dissent is True
+    # 2 HBAR is inside the Tier-1 cap; only the dissent sends it to the Guardian.
+    assert res.record.proposal.amount_in_base_units == 200_000_000
+    assert res.record.decision.verdict == Verdict.REFER
+    assert res.record.state == CycleState.SCHEDULED
+    assert res.record.swap_result is None
+    assert res.record.schedule_result is not None
+    anchored = orch.hcs_anchor.messages[-1]  # type: ignore[attr-defined]
+    assert anchored["cycle_id"] == res.record.cycle_id
+    assert anchored["dissent"] is True
+
+
+async def test_autonomous_cycle_runs_without_an_operator_order(tmp_path: Path) -> None:
+    orch = _make_orchestrator(tmp_path)
+    res = await orch.run_cycle(idempotency_key="auto-1", scenario_hint="autonomous")
+    assert res.record.proposal.strategist_dissent is False
+    assert res.record.decision.verdict == Verdict.APPROVED
+    assert res.record.state == CycleState.SETTLED

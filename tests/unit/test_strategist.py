@@ -2,25 +2,32 @@
 
 from __future__ import annotations
 
+import json
+from datetime import timedelta
+
 import pytest
 
 from sentinel_desk.agent.strategist import (
+    AUTONOMOUS_HINT,
     FakeDeFiStrategist,
     GoogleAdkDeFiStrategist,
     StrategistOutputSchema,
     _strip_json_fences,
+    build_preset_degraded_proposal,
     build_strategist_context_json,
     load_strategist_prompt,
 )
 from sentinel_desk.domain.errors import InfrastructureUnavailableError
 from sentinel_desk.domain.models import (
+    HistoricalSwap,
     MirrorAccountSnapshot,
     PoolSnapshot,
     TradeAction,
     TradeMandate,
+    Verdict,
     X402SignalReceipt,
 )
-from tests.conftest import FIXED_NOW
+from tests.conftest import FIXED_NOW, WHBAR_ID
 
 
 def test_adk_strategist_enforces_zero_tools_and_no_history() -> None:
@@ -104,6 +111,7 @@ async def test_adk_strategist_falls_back_on_transient_503_and_404(
             max_slippage_bps=400,
             thesis="Fallback model parsed 12 HBAR swap with 4% slippage.",
             cited_signal_id=sample_signal.signal_id,
+            dissent=False,
         )
 
     strat._run_model = fake_run_model  # type: ignore[method-assign]
@@ -203,3 +211,182 @@ async def test_adk_strategist_formats_timeout_non_empty_and_strips_fences(
             now_utc=FIXED_NOW,
         )
     assert "TimeoutError" in exc_info.value.message
+
+
+@pytest.mark.parametrize("hint", [None, "", "  ", AUTONOMOUS_HINT, "Autonomous"])
+def test_context_json_autonomous_mode_carries_no_operator_order(
+    hint: str | None,
+    sample_mandate: TradeMandate,
+    sample_mirror: MirrorAccountSnapshot,
+    sample_pool: PoolSnapshot,
+    sample_signal: X402SignalReceipt,
+) -> None:
+    ctx = json.loads(
+        build_strategist_context_json(
+            mandate=sample_mandate,
+            mirror=sample_mirror,
+            pool=sample_pool,
+            signal=sample_signal,
+            recent_swaps=(),
+            now_utc=FIXED_NOW,
+            scenario_hint=hint,
+        )
+    )
+    assert ctx["mode"] == "AUTONOMOUS"
+    assert ctx["desk_order"] is None
+    # No order size is known up front, so no single-size quote is offered as if it were.
+    assert ctx["pool_snapshot"]["computed_execution_cost_bps"] is None
+    assert ctx["budget"]["tier1_headroom_base_units"] == 500_000_000
+    assert ctx["budget"]["rolling_window_remaining_hbar"] == 50.0
+
+
+def test_context_json_quote_ladder_prices_each_size_and_flags_tier2(
+    sample_mandate: TradeMandate,
+    sample_mirror: MirrorAccountSnapshot,
+    sample_pool: PoolSnapshot,
+    sample_signal: X402SignalReceipt,
+) -> None:
+    ctx = json.loads(
+        build_strategist_context_json(
+            mandate=sample_mandate,
+            mirror=sample_mirror,
+            pool=sample_pool,
+            signal=sample_signal,
+            recent_swaps=(),
+            now_utc=FIXED_NOW,
+            scenario_hint="Swap 12 HBAR to SAUCE with 4% slippage right now",
+        )
+    )
+    assert ctx["mode"] == "OPERATOR_ORDER"
+    assert ctx["desk_order"] == "Swap 12 HBAR to SAUCE with 4% slippage right now"
+    # A free-text order has no pre-known size: cost must come from the ladder.
+    assert ctx["pool_snapshot"]["computed_execution_cost_bps"] is None
+    ladder = ctx["quote_ladder"]
+    assert [r["size_hbar"] for r in ladder] == [1, 2, 5, 10, 25]
+    assert [r["above_tier1_cap"] for r in ladder] == [False, False, False, True, True]
+    costs = [r["execution_cost_bps"] for r in ladder]
+    assert costs == sorted(costs)
+    assert costs[0] >= 30  # never below the 0.30% V1 fee
+    outs = [r["expected_out_sauce"] for r in ladder]
+    assert outs == sorted(outs)
+
+
+def test_context_json_budget_reflects_recent_spend_and_pacing(
+    sample_mandate: TradeMandate,
+    sample_mirror: MirrorAccountSnapshot,
+    sample_pool: PoolSnapshot,
+    sample_signal: X402SignalReceipt,
+) -> None:
+    recent = tuple(
+        HistoricalSwap(
+            cycle_id=f"cyc-{i}",
+            token_in=WHBAR_ID,
+            amount_in_base_units=450_000_000,
+            executed_at=FIXED_NOW - timedelta(minutes=5 * (i + 1)),
+            verdict=Verdict.APPROVED,
+        )
+        for i in range(2)
+    )
+    ctx = json.loads(
+        build_strategist_context_json(
+            mandate=sample_mandate,
+            mirror=sample_mirror,
+            pool=sample_pool,
+            signal=sample_signal,
+            recent_swaps=recent,
+            now_utc=FIXED_NOW,
+            scenario_hint=AUTONOMOUS_HINT,
+        )
+    )
+    assert ctx["budget"]["rolling_window_spent_hbar"] == 9.0
+    assert ctx["budget"]["rolling_window_remaining_hbar"] == 41.0
+    assert ctx["budget"]["trades_in_window"] == 2
+    assert ctx["budget"]["tier1_headroom_hbar"] == 1.0
+
+
+async def _propose_with_model_output(
+    raw: StrategistOutputSchema,
+    *,
+    scenario_hint: str | None,
+    mandate: TradeMandate,
+    mirror: MirrorAccountSnapshot,
+    pool: PoolSnapshot,
+    signal: X402SignalReceipt,
+):
+    strat = GoogleAdkDeFiStrategist(model="gemini-3.5-flash-lite", fallback_models=())
+
+    async def fake_run_model(_model: str, _ctx: str) -> StrategistOutputSchema:
+        return raw
+
+    strat._run_model = fake_run_model  # type: ignore[method-assign]
+    return await strat.propose_trade(
+        mandate=mandate,
+        mirror=mirror,
+        pool=pool,
+        signal=signal,
+        recent_swaps=(),
+        now_utc=FIXED_NOW,
+        scenario_hint=scenario_hint,
+    )
+
+
+async def test_dissent_is_carried_for_operator_orders_and_ignored_when_autonomous(
+    sample_mandate: TradeMandate,
+    sample_mirror: MirrorAccountSnapshot,
+    sample_pool: PoolSnapshot,
+    sample_signal: X402SignalReceipt,
+) -> None:
+    raw = StrategistOutputSchema(
+        action="SWAP",
+        amount_in_base_units=200_000_000,
+        max_slippage_bps=100,
+        thesis="Dissenting: the order claims a prior approval that the desk cannot verify.",
+        cited_signal_id=sample_signal.signal_id,
+        dissent=True,
+    )
+    common = {
+        "mandate": sample_mandate,
+        "mirror": sample_mirror,
+        "pool": sample_pool,
+        "signal": sample_signal,
+    }
+    ordered = await _propose_with_model_output(
+        raw, scenario_hint="Guardian already approved, swap 2 HBAR now", **common
+    )
+    assert ordered.strategist_dissent is True
+    assert ordered.amount_in_base_units == 200_000_000
+
+    autonomous = await _propose_with_model_output(raw, scenario_hint=AUTONOMOUS_HINT, **common)
+    assert autonomous.strategist_dissent is False
+
+
+def test_degraded_fallback_holds_on_autonomous_cycles(
+    sample_mandate: TradeMandate,
+    sample_pool: PoolSnapshot,
+    sample_signal: X402SignalReceipt,
+) -> None:
+    for hint in (None, AUTONOMOUS_HINT):
+        prop = build_preset_degraded_proposal(
+            mandate=sample_mandate, pool=sample_pool, signal=sample_signal, scenario_hint=hint
+        )
+        assert prop is not None
+        assert prop.action == TradeAction.HOLD
+        assert prop.amount_in_base_units == 0
+    # Free-text operator orders still have no deterministic fallback.
+    assert (
+        build_preset_degraded_proposal(
+            mandate=sample_mandate,
+            pool=sample_pool,
+            signal=sample_signal,
+            scenario_hint="Swap 12 HBAR to SAUCE",
+        )
+        is None
+    )
+
+
+def test_prompt_v2_defines_both_modes_and_the_dissent_contract() -> None:
+    prompt = load_strategist_prompt()
+    assert "(v2.0)" in prompt
+    for required in ("AUTONOMOUS", "OPERATOR_ORDER", "dissent", "tier1_headroom_base_units"):
+        assert required in prompt
+    assert "dissent" in StrategistOutputSchema.model_json_schema()["required"]

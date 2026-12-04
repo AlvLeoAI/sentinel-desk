@@ -56,7 +56,9 @@ Precedence is strictly **most-restrictive wins**: `DECLINED > REFER > APPROVED`.
 | **`R4_HARD_PER_TRADE_CAP`** | `amount_in_base_units > hard_per_trade_limit` | `DECLINED` |
 | **`R5_ROLLING_WINDOW_CAP`** | Rolling spend in `[now - window_seconds, now]` + current trade > `rolling_window_limit` | `DECLINED` |
 | **`R6_POSSIBLE_STRUCTURING`** | ≥ 3 sub-auto-cap swaps in rolling window totaling > `rolling_window_limit` (or > `2 × auto_approve_limit`) | `DECLINED` |
-| **`R7_HITL_ESCALATION`** | `amount_in_base_units > auto_approve_limit` **OR** x402 market regime is `HIGH_VOL` / `THIN_LIQUIDITY` | `REFER` |
+| **`R7_HITL_ESCALATION`** | `amount_in_base_units > auto_approve_limit` **OR** x402 market regime is `HIGH_VOL` / `THIN_LIQUIDITY` **OR** `proposal.strategist_dissent` | `REFER` |
+
+**Strategist modes.** With no operator order the strategist runs autonomously: it sizes from the measured signal, a deterministic quote ladder, and `tier1_autonomous_headroom` (a pure `domain/` helper mirroring R2/R5/R6/R7 limits; advisory only). With an operator order it forwards the numbers unchanged and may set `strategist_dissent`, which can only escalate to `REFER`; it never approves, resizes, or blocks.
 
 If `proposal.action == "HOLD"`, the cycle records `APPROVED` (`NO_TRADE_HOLD`) with zero funds moved and logs the hold thesis to HCS.
 

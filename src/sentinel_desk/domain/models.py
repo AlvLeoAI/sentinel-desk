@@ -176,6 +176,9 @@ class TradeProposal(FrozenModel):
     max_slippage_bps: BasisPoints
     thesis: str = Field(min_length=1, max_length=800)
     cited_signal_id: Identifier
+    # The strategist forwarded an operator order it would not place itself. Dissent can only
+    # add a human review (R7); it never approves, resizes, or blocks a trade on its own.
+    strategist_dissent: bool = False
 
     @model_validator(mode="after")
     def validate_action_amount(self) -> TradeProposal:

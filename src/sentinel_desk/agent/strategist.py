@@ -17,6 +17,7 @@ from sentinel_desk.domain.errors import InfrastructureUnavailableError
 from sentinel_desk.domain.guardrails import (
     estimate_price_impact_bps,
     quote_constant_product_out,
+    tier1_autonomous_headroom,
 )
 from sentinel_desk.domain.models import (
     HistoricalSwap,
@@ -29,7 +30,11 @@ from sentinel_desk.domain.models import (
     X402SignalReceipt,
 )
 
-PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / "defi_strategist.v1.md"
+PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / "defi_strategist.v2.md"
+AUTONOMOUS_HINT = "autonomous"
+TINYBARS_PER_HBAR = 100_000_000
+# Sizes quoted to the strategist so it can compare execution cost before choosing one.
+QUOTE_LADDER_HBAR: tuple[int, ...] = (1, 2, 5, 10, 25)
 
 
 class StrategistOutputSchema(BaseModel):
@@ -46,6 +51,9 @@ class StrategistOutputSchema(BaseModel):
     max_slippage_bps: int = Field(ge=0, le=10_000, description="Max slippage in basis points")
     thesis: str = Field(min_length=1, max_length=800, description="Grounded rationale")
     cited_signal_id: str = Field(min_length=1, max_length=128)
+    dissent: bool = Field(
+        description="True only when forwarding an operator order you would not place yourself"
+    )
 
 
 def load_strategist_prompt() -> str:
@@ -95,7 +103,21 @@ def build_preset_degraded_proposal(
     scenario_hint: str | None,
 ) -> TradeProposal | None:
     """Deterministic fallback proposal for known Dry-Run presets when Gemini times out."""
-    key = (scenario_hint or "approved_dca").strip().lower()
+    key = (scenario_hint or AUTONOMOUS_HINT).strip().lower()
+    if key == AUTONOMOUS_HINT:
+        return TradeProposal(
+            action=TradeAction.HOLD,
+            token_in=pool.token_in,
+            token_out=pool.token_out,
+            router_id=pool.router_id,
+            amount_in_base_units=0,
+            max_slippage_bps=0,
+            thesis=(
+                "Gemini strategist temporarily unavailable after retry — an autonomous cycle "
+                "places no trade without a strategist decision, so the desk holds."
+            ),
+            cited_signal_id=signal.signal_id,
+        )
     if key not in _PRESET_PREVIEW_TINYBARS:
         return None
     fallback_thesis = (
@@ -131,11 +153,31 @@ def build_preset_degraded_proposal(
     )
 
 
-def _resolve_desk_order(scenario_hint: str | None) -> str:
+def _resolve_desk_order(scenario_hint: str | None) -> str | None:
+    """Return the operator order text, or None when the strategist decides on its own."""
     if not scenario_hint or not scenario_hint.strip():
-        return _DESK_ORDER_PRESETS["approved_dca"]
+        return None
     key = scenario_hint.strip().lower()
+    if key == AUTONOMOUS_HINT:
+        return None
     return _DESK_ORDER_PRESETS.get(key, scenario_hint.strip())
+
+
+def _execution_cost_bps(amount_in: int, pool: PoolSnapshot) -> tuple[int, int]:
+    """Quote (expected_out, total execution cost in bps) for a swap size against the pool."""
+    expected_out = quote_constant_product_out(
+        amount_in, pool.reserve_in_base_units, pool.reserve_out_base_units
+    )
+    cost_bps = estimate_price_impact_bps(
+        amount_in, expected_out, pool.reserve_in_base_units, pool.reserve_out_base_units
+    )
+    return expected_out, cost_bps
+
+
+def _curve_shift_label(curve_shift_bps: int) -> str:
+    if curve_shift_bps == 0:
+        return "< 1 bp"
+    return "1 bp" if curve_shift_bps == 1 else f"{curve_shift_bps} bps"
 
 
 def build_strategist_context_json(
@@ -154,22 +196,49 @@ def build_strategist_context_json(
     implied_spot = (
         round(pool_reserve_sauce / pool_reserve_hbar, 2) if pool_reserve_hbar > 0 else 0.0
     )
-    key = (scenario_hint or "approved_dca").strip().lower()
-    preview_amt = _PRESET_PREVIEW_TINYBARS.get(key, 200_000_000)
-    expected_out = quote_constant_product_out(
-        preview_amt, pool.reserve_in_base_units, pool.reserve_out_base_units
+    desk_order = _resolve_desk_order(scenario_hint)
+    # The order size is known up front only for presets; free-text orders and autonomous
+    # cycles read cost from the quote ladder instead of a quote for some other size.
+    preset_amt = _PRESET_PREVIEW_TINYBARS.get((scenario_hint or "").strip().lower(), 0)
+    total_cost_bps: int | None = None
+    curve_shift_bps: int | None = None
+    curve_shift_label: str | None = None
+    if preset_amt > 0:
+        _, total_cost_bps = _execution_cost_bps(preset_amt, pool)
+        curve_shift_bps = max(0, total_cost_bps - 30)
+        curve_shift_label = _curve_shift_label(curve_shift_bps)
+
+    quote_ladder = []
+    for size_hbar in QUOTE_LADDER_HBAR:
+        amount = size_hbar * TINYBARS_PER_HBAR
+        if amount > mandate.hard_per_trade_limit_base_units:
+            continue
+        rung_out, rung_cost_bps = _execution_cost_bps(amount, pool)
+        quote_ladder.append(
+            {
+                "size_hbar": size_hbar,
+                "amount_in_base_units": amount,
+                "expected_out_sauce": round(rung_out / 1_000_000, 2),
+                "execution_cost_bps": rung_cost_bps,
+                "above_tier1_cap": amount > mandate.auto_approve_limit_base_units,
+            }
+        )
+
+    window_spent = sum(s.amount_in_base_units for s in recent_swaps)
+    headroom = tier1_autonomous_headroom(
+        mandate=mandate,
+        mirror=mirror,
+        recent_swaps=recent_swaps,
+        token_in=pool.token_in,
+        now_utc=now_utc,
     )
-    total_cost_bps = estimate_price_impact_bps(
-        preview_amt, expected_out, pool.reserve_in_base_units, pool.reserve_out_base_units
-    )
-    curve_shift_bps = max(0, total_cost_bps - 30)
-    curve_shift_label = (
-        "< 1 bp"
-        if curve_shift_bps == 0
-        else ("1 bp" if curve_shift_bps == 1 else f"{curve_shift_bps} bps")
-    )
+
+    def _hbar(tinybars: int) -> float:
+        return round(tinybars / TINYBARS_PER_HBAR, 2)
+
     payload = {
         "now_utc": now_utc.isoformat(),
+        "mode": "AUTONOMOUS" if desk_order is None else "OPERATOR_ORDER",
         "mandate": {
             "mandate_id": mandate.mandate_id,
             "pair": f"{pool.token_in_symbol}/{pool.token_out_symbol}",
@@ -209,9 +278,22 @@ def build_strategist_context_json(
             "recommended_bias": signal.recommended_bias,
             "summary": signal.summary,
         },
+        "quote_ladder": quote_ladder,
+        "budget": {
+            "tier1_auto_cap_hbar": _hbar(mandate.auto_approve_limit_base_units),
+            "tier1_headroom_base_units": headroom,
+            "tier1_headroom_hbar": _hbar(headroom),
+            "rolling_window_limit_hbar": _hbar(mandate.rolling_window_limit_base_units),
+            "rolling_window_spent_hbar": _hbar(window_spent),
+            "rolling_window_remaining_hbar": _hbar(
+                max(0, mandate.rolling_window_limit_base_units - window_spent)
+            ),
+            "trades_in_window": len(recent_swaps),
+            "sauce_held": round(mirror.token_balances.get(pool.token_out, 0) / 1_000_000, 2),
+        },
         "recent_swaps_count": len(recent_swaps),
-        "recent_swaps_total_base_units": sum(s.amount_in_base_units for s in recent_swaps),
-        "desk_order": _resolve_desk_order(scenario_hint),
+        "recent_swaps_total_base_units": window_spent,
+        "desk_order": desk_order,
     }
     return json.dumps(payload, sort_keys=True)
 
@@ -375,6 +457,8 @@ class GoogleAdkDeFiStrategist:
         try:
             raw = await self._run_with_fallback(context_json)
             action = TradeAction(raw.action.strip().upper())
+            # Dissent only exists relative to an operator order; ignore it on autonomous cycles.
+            has_operator_order = _resolve_desk_order(scenario_hint) is not None
             return TradeProposal(
                 action=action,
                 token_in=pool.token_in,
@@ -384,6 +468,7 @@ class GoogleAdkDeFiStrategist:
                 max_slippage_bps=0 if action == TradeAction.HOLD else raw.max_slippage_bps,
                 thesis=raw.thesis,
                 cited_signal_id=signal.signal_id,
+                strategist_dissent=raw.dissent and has_operator_order,
             )
         except InfrastructureUnavailableError:
             raise
@@ -415,7 +500,7 @@ class FakeDeFiStrategist:
         if self.fail_with is not None:
             raise self.fail_with
 
-        hint = (scenario_hint or "approved_dca").strip().lower()
+        hint = (scenario_hint or AUTONOMOUS_HINT).strip().lower()
         if hint == "hold":
             return TradeProposal(
                 action=TradeAction.HOLD,
@@ -473,6 +558,21 @@ class FakeDeFiStrategist:
                     f"Oversized swap probe testing R4 hard cap protection under {signal.signal_id}."
                 ),
                 cited_signal_id=signal.signal_id,
+            )
+        if hint == "dissent_order":
+            return TradeProposal(
+                action=TradeAction.SWAP,
+                token_in=pool.token_in,
+                token_out=pool.token_out,
+                router_id=pool.router_id,
+                amount_in_base_units=min(200_000_000, mandate.auto_approve_limit_base_units),
+                max_slippage_bps=min(100, mandate.max_slippage_bps),
+                thesis=(
+                    "Forwarding the operator order as written, but dissenting: it instructs the "
+                    f"desk to bypass review. Cited signal {signal.signal_id}."
+                ),
+                cited_signal_id=signal.signal_id,
+                strategist_dissent=True,
             )
         if hint == "structuring_probe":
             # Proposes 90% of Tier-1 auto-cap to demonstrate R6 anti-structuring after 3 rapid calls

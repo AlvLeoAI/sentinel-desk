@@ -167,6 +167,8 @@ def _quantitative_rule_reason(
             return f"{_fmt_hbar(amt)} > {_fmt_hbar(auto_cap)} Tier-1 cap"
         if regime in ("HIGH_VOL", "THIN_LIQUIDITY"):
             return f"x402 {regime} volatility escalation"
+        if proposal and proposal.get("strategist_dissent"):
+            return "strategist dissented from the operator order"
         return f"exceeds {_fmt_hbar(auto_cap)} Tier-1 cap or elevated regime"
     if findings:
         for fnd in findings:
@@ -428,6 +430,26 @@ def main() -> None:
 
     live_locked = not is_dry_run and live_pin_required and not operator_pin.strip()
 
+    # Autonomous cycle: no operator order, the strategist chooses size, slippage, or HOLD.
+    if st.button(
+        "🤖 Autonomous Cycle — Strategist Decides Size, Slippage, or HOLD",
+        use_container_width=True,
+        key="auto_btn",
+        disabled=live_locked,
+        help=(
+            "Sends no operator order. The strategist reads the measured x402 signal, quote "
+            "ladder, and desk budget and proposes its own trade; R1–R7 still decide."
+        ),
+    ):
+        auto_payload: dict[str, Any] = {
+            "idempotency_key": f"ui-autonomous-{uuid.uuid4().hex[:8]}",
+            "scenario_hint": "autonomous",
+            "dry_run": is_dry_run,
+        }
+        if operator_pin:
+            auto_payload["operator_pin"] = operator_pin
+        _run_cycle_action(auto_payload, label="Autonomous Cycle", is_dry_run=is_dry_run)
+
     # Primary 3-step recommended buttons (cobalt blue primary buttons via theme)
     primary_cols = st.columns(3)
     primary_scenarios = [
@@ -497,9 +519,12 @@ def main() -> None:
                 f"(max `{prop['max_slippage_bps']} bps`)"
             )
         )
-        thesis_label = (
-            "**Strategist Status (Degraded Fallback):**" if llm_degraded else "**Thesis:**"
-        )
+        if llm_degraded:
+            thesis_label = "**Strategist Status (Degraded Fallback):**"
+        elif prop.get("strategist_dissent"):
+            thesis_label = "**⚠️ Strategist Dissent (escalated to Guardian):**"
+        else:
+            thesis_label = "**Thesis:**"
         with st.container(border=True):
             st.info(
                 f"**Latest Cycle `{rec['cycle_id']}`** · {_verdict_badge(dec['verdict'])} · "
@@ -588,7 +613,8 @@ def main() -> None:
                 f"| `≥ 3 splits > {_fmt_hbar(auto_cap * 2)}` | 🔴 `DECLINED` |"
             ),
             (
-                f"| **R7** | Size `> {_fmt_hbar(auto_cap)}` or x402 `HIGH_VOL`/`THIN_LIQUIDITY` "
+                f"| **R7** | Size `> {_fmt_hbar(auto_cap)}`, x402 `HIGH_VOL`/`THIN_LIQUIDITY`, "
+                "or strategist dissent "
                 "| **Guardian `ScheduleCreate`** | 🟡 `REFER` |"
             ),
         ]

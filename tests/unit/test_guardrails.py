@@ -11,6 +11,7 @@ from sentinel_desk.domain.guardrails import (
     compute_min_amount_out,
     evaluate_trade_proposal,
     quote_constant_product_out,
+    tier1_autonomous_headroom,
 )
 from sentinel_desk.domain.models import (
     HistoricalSwap,
@@ -294,6 +295,127 @@ def test_r7_high_volatility_x402_regime_refers_even_small_trade(
     )
     assert decision.verdict == Verdict.REFER
     assert any(f.rule_id == RuleId.R7_HITL_ESCALATION for f in decision.findings)
+
+
+def test_r7_strategist_dissent_refers_an_otherwise_clean_trade(
+    sample_mandate: TradeMandate,
+    sample_mirror: MirrorAccountSnapshot,
+    sample_pool: PoolSnapshot,
+    sample_signal: X402SignalReceipt,
+    sample_proposal: TradeProposal,
+) -> None:
+    dissenting = sample_proposal.model_copy(update={"strategist_dissent": True})
+    decision = evaluate_trade_proposal(
+        mandate=sample_mandate,
+        mirror=sample_mirror,
+        pool=sample_pool,
+        signal=sample_signal,
+        proposal=dissenting,
+        recent_swaps=(),
+        now_utc=FIXED_NOW,
+    )
+    assert decision.verdict == Verdict.REFER
+    assert [f.rule_id for f in decision.findings] == [RuleId.R7_HITL_ESCALATION]
+    assert "dissent" in decision.findings[0].detail
+
+
+def test_strategist_dissent_never_softens_a_declined_trade(
+    sample_mandate: TradeMandate,
+    sample_mirror: MirrorAccountSnapshot,
+    sample_pool: PoolSnapshot,
+    sample_signal: X402SignalReceipt,
+    sample_proposal: TradeProposal,
+) -> None:
+    breaching = sample_proposal.model_copy(
+        update={"strategist_dissent": True, "max_slippage_bps": 500}
+    )
+    decision = evaluate_trade_proposal(
+        mandate=sample_mandate,
+        mirror=sample_mirror,
+        pool=sample_pool,
+        signal=sample_signal,
+        proposal=breaching,
+        recent_swaps=(),
+        now_utc=FIXED_NOW,
+    )
+    assert decision.verdict == Verdict.DECLINED
+    assert decision.primary_rule == RuleId.R3_MAX_SLIPPAGE_EXCEEDED
+
+
+def _swap(cycle_id: str, hbar: float, *, minutes_ago: int = 10) -> HistoricalSwap:
+    return HistoricalSwap(
+        cycle_id=cycle_id,
+        token_in=WHBAR_ID,
+        amount_in_base_units=int(hbar * 100_000_000),
+        executed_at=FIXED_NOW - timedelta(minutes=minutes_ago),
+        verdict=Verdict.APPROVED,
+    )
+
+
+def test_tier1_headroom_is_capped_by_auto_limit_float_and_window_budget(
+    sample_mandate: TradeMandate,
+    sample_mirror: MirrorAccountSnapshot,
+) -> None:
+    def headroom(mirror: MirrorAccountSnapshot, swaps: tuple[HistoricalSwap, ...]) -> int:
+        return tier1_autonomous_headroom(
+            mandate=sample_mandate,
+            mirror=mirror,
+            recent_swaps=swaps,
+            token_in=WHBAR_ID,
+            now_utc=FIXED_NOW,
+        )
+
+    # 100 HBAR float, nothing spent: the 5 HBAR Tier-1 cap binds.
+    assert headroom(sample_mirror, ()) == 500_000_000
+    # 3 HBAR float keeps 1 HBAR for gas, leaving 2 HBAR usable.
+    low_float = sample_mirror.model_copy(update={"hbar_tinybars": 300_000_000})
+    assert headroom(low_float, ()) == 200_000_000
+    # 48 of the 50 HBAR window already spent in Tier-2 trades: 2 HBAR remains.
+    assert headroom(sample_mirror, (_swap("a", 24), _swap("b", 24))) == 200_000_000
+    # Unknown input token has no allowed pair, so nothing may be placed.
+    assert (
+        tier1_autonomous_headroom(
+            mandate=sample_mandate,
+            mirror=sample_mirror,
+            recent_swaps=(),
+            token_in="0.0.999",
+            now_utc=FIXED_NOW,
+        )
+        == 0
+    )
+
+
+def test_tier1_headroom_matches_the_structuring_rule_boundary(
+    sample_mandate: TradeMandate,
+    sample_mirror: MirrorAccountSnapshot,
+    sample_pool: PoolSnapshot,
+    sample_signal: X402SignalReceipt,
+    sample_proposal: TradeProposal,
+) -> None:
+    prior = (_swap("a", 4.5), _swap("b", 4.5))
+    headroom = tier1_autonomous_headroom(
+        mandate=sample_mandate,
+        mirror=sample_mirror,
+        recent_swaps=prior,
+        token_in=WHBAR_ID,
+        now_utc=FIXED_NOW,
+    )
+    # A third sub-cap trade may bring the total to exactly 2 x the 5 HBAR cap, no further.
+    assert headroom == 100_000_000
+
+    def verdict_for(amount: int) -> Verdict:
+        return evaluate_trade_proposal(
+            mandate=sample_mandate,
+            mirror=sample_mirror,
+            pool=sample_pool,
+            signal=sample_signal,
+            proposal=sample_proposal.model_copy(update={"amount_in_base_units": amount}),
+            recent_swaps=prior,
+            now_utc=FIXED_NOW,
+        ).verdict
+
+    assert verdict_for(headroom) == Verdict.APPROVED
+    assert verdict_for(headroom + 1) == Verdict.DECLINED
 
 
 def test_tier2_refer_uses_guardian_vault_balance_when_agent_holds_tier1_float(

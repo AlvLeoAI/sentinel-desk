@@ -488,6 +488,7 @@ class SentinelOrchestrator:
             "x402_tx": signal.payment_tx_id,
             "regime": signal.regime.value,
             "rules": [f.rule_id.value for f in decision.findings],
+            "dissent": proposal.strategist_dissent,
             "swap_tx": swap_result.tx_hash if swap_result else None,
             "schedule_id": schedule_result.schedule_id if schedule_result else None,
         }

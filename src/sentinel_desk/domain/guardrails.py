@@ -122,6 +122,43 @@ def _window_swaps(
     return matched
 
 
+def tier1_autonomous_headroom(
+    *,
+    mandate: TradeMandate,
+    mirror: MirrorAccountSnapshot,
+    recent_swaps: Sequence[HistoricalSwap],
+    token_in: str,
+    now_utc: datetime,
+) -> int:
+    """Largest swap that would still clear R2 balance, R5, R6, and the R7 size tier right now.
+
+    Advisory input for the strategist so it can size within what the desk may do on its own.
+    `evaluate_trade_proposal` remains the only authority on the verdict.
+    """
+    pair = next((p for p in mandate.allowed_pairs if p.token_in == token_in), None)
+    if pair is None:
+        return 0
+    in_window = _window_swaps(
+        recent_swaps,
+        token_in=token_in,
+        now_utc=now_utc,
+        window_seconds=mandate.rolling_window_seconds,
+    )
+    auto_cap = mandate.auto_approve_limit_base_units
+    window_remaining = mandate.rolling_window_limit_base_units - sum(
+        s.amount_in_base_units for s in in_window
+    )
+    headroom = min(auto_cap, window_remaining, _available_input_balance(pair, mirror))
+    sub_cap_prior = [s for s in in_window if s.amount_in_base_units <= auto_cap]
+    if len(sub_cap_prior) + 1 >= STRUCTURING_MIN_SUB_CAP_TRADES:
+        structuring_threshold = min(mandate.rolling_window_limit_base_units, auto_cap * 2)
+        headroom = min(
+            headroom,
+            structuring_threshold - sum(s.amount_in_base_units for s in sub_cap_prior),
+        )
+    return max(0, headroom)
+
+
 def evaluate_trade_proposal(
     *,
     mandate: TradeMandate,
@@ -364,7 +401,7 @@ def evaluate_trade_proposal(
             )
         )
 
-    # R7: Tier-2 HITL escalation (high trade size or elevated x402 market regime)
+    # R7: Tier-2 HITL escalation (trade size, elevated x402 regime, or strategist dissent)
     if proposal.amount_in_base_units > mandate.auto_approve_limit_base_units:
         findings.append(
             RuleFinding(
@@ -384,6 +421,18 @@ def evaluate_trade_proposal(
                 detail=(
                     f"x402 market signal {signal.signal_id} reports {signal.regime.value} "
                     f"({signal.volatility_bps} bps); escalating to Guardian ScheduleSign."
+                ),
+            )
+        )
+
+    if proposal.strategist_dissent:
+        findings.append(
+            RuleFinding(
+                rule_id=RuleId.R7_HITL_ESCALATION,
+                outcome="REFER",
+                detail=(
+                    "Strategist dissented from the operator order it forwarded; "
+                    "escalating to Guardian ScheduleSign."
                 ),
             )
         )
