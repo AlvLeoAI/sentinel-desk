@@ -392,16 +392,28 @@ def main() -> None:
     operator_pin = ""
     if not is_dry_run and live_pin_required:
         operator_pin = mode_c2.text_input(
-            "Operator Live PIN (required for Testnet spend)",
+            "Operator Live PIN (required for real Testnet spend)",
             value="",
             type="password",
-            placeholder="Enter judge / operator PIN",
+            placeholder="Operator PIN (judges: use Dry-Run above)",
         )
-    elif is_dry_run:
+        if not operator_pin.strip():
+            mode_c2.warning(
+                "⚠️ **Live Testnet Locked:** Submits real Hedera Testnet transactions. "
+                "Enter the Operator PIN to unlock, or use **Dry-Run Simulation** (0 HBAR)."
+            )
+    elif not is_dry_run:
+        mode_c2.warning(
+            "⚠️ **Live Testnet Armed:** Submits real Blocky402 x402, SaucerSwap, "
+            "ScheduleCreate, and HCS transactions on Hedera Testnet."
+        )
+    else:
         mode_c2.info(
             "**Dry-Run Mode Active:** Uses live Hedera Mirror Node, live SaucerSwap reserves, and "
             "live Gemini ADK reasoning with **0 HBAR spent**."
         )
+
+    live_locked = not is_dry_run and live_pin_required and not operator_pin.strip()
 
     # Primary 3-step recommended buttons (cobalt blue primary buttons via theme)
     primary_cols = st.columns(3)
@@ -412,7 +424,13 @@ def main() -> None:
     ]
     for idx, (label, hint, regime, btn_type) in enumerate(primary_scenarios):
         with primary_cols[idx]:
-            if st.button(label, use_container_width=True, type=btn_type, key=f"pbtn_{idx}"):
+            if st.button(
+                label,
+                use_container_width=True,
+                type=btn_type,
+                key=f"pbtn_{idx}",
+                disabled=live_locked,
+            ):
                 payload: dict[str, Any] = {
                     "idempotency_key": f"ui-{hint}-{uuid.uuid4().hex[:8]}",
                     "scenario_hint": hint,
@@ -585,7 +603,12 @@ def main() -> None:
         ]
         for idx, (label, hint, regime) in enumerate(extra_scenarios):
             with extra_cols[idx]:
-                if st.button(label, use_container_width=True, key=f"ebtn_{idx}"):
+                if st.button(
+                    label,
+                    use_container_width=True,
+                    key=f"ebtn_{idx}",
+                    disabled=live_locked,
+                ):
                     epayload: dict[str, Any] = {
                         "idempotency_key": f"ui-{hint}-{uuid.uuid4().hex[:8]}",
                         "scenario_hint": hint,
@@ -610,7 +633,11 @@ def main() -> None:
                 help="Overrides the self-hosted x402 Signal Oracle regime for stress testing.",
             )
             fc3.markdown("<div style='height: 1.75rem;'></div>", unsafe_allow_html=True)
-            submitted = fc3.form_submit_button("Run Instruction", use_container_width=True)
+            submitted = fc3.form_submit_button(
+                "Run Instruction",
+                use_container_width=True,
+                disabled=live_locked,
+            )
             if submitted and custom_prompt.strip():
                 cpayload: dict[str, Any] = {
                     "idempotency_key": f"ui-custom-{uuid.uuid4().hex[:8]}",

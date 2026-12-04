@@ -100,9 +100,16 @@ def test_cockpit_ui_live_pin_gate_clears_stale_result_and_shows_403_banner(
         next(b for b in at.button if "Smart-DCA 2 HBAR" in b.label).click().run()
         assert "last_result" in at.session_state
 
-        # 2. Switch radio to Live Hedera Testnet with empty PIN -> 403 clears stale result!
+        # 2. Switch radio to Live with empty PIN -> buttons disabled + warning shown!
         live_opt = next(o for o in at.radio[0].options if o.startswith("⚡"))
         at.radio[0].set_value(live_opt).run()
+        btn_s1_locked = next(b for b in at.button if "Smart-DCA 2 HBAR" in b.label)
+        assert btn_s1_locked.disabled is True
+        assert any("Live Testnet Locked" in w.value for w in at.warning)
+
+        # 2b. Enter wrong PIN -> unlocked button submits and 403 clears stale result!
+        live_pin_input = next(t for t in at.text_input if "Operator Live PIN" in t.label)
+        live_pin_input.set_value("wrong-pin").run()
         next(b for b in at.button if "Smart-DCA 2 HBAR" in b.label).click().run()
         assert not at.exception
         assert "last_result" not in at.session_state
