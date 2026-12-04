@@ -395,7 +395,7 @@ def test_degraded_fallback_holds_on_autonomous_cycles(
 
 def test_prompt_v2_defines_both_modes_and_the_dissent_contract() -> None:
     prompt = load_strategist_prompt()
-    assert "(v2.0)" in prompt
+    assert "(v2.1)" in prompt
     for required in ("AUTONOMOUS", "OPERATOR_ORDER", "dissent", "tier1_headroom_base_units"):
         assert required in prompt
     assert "dissent" in StrategistOutputSchema.model_json_schema()["required"]

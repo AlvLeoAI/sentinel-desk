@@ -62,6 +62,19 @@ def _fmt_price_path(sig: dict[str, Any]) -> str:
     )
 
 
+def _fmt_pool_line(pool: dict[str, Any] | None) -> str:
+    """Reserves and spot the strategist quotes, so its thesis can be checked on the card."""
+    if not pool:
+        return ""
+    hbar = int(pool["reserve_in_base_units"]) / 100_000_000
+    sauce = int(pool["reserve_out_base_units"]) / 1_000_000
+    spot = sauce / hbar if hbar else 0.0
+    return (
+        f"**Pool:** `{hbar:,.2f} HBAR` / `{sauce:,.2f} SAUCE` · "
+        f"spot `{spot:,.2f} SAUCE/HBAR`  \n"
+    )
+
+
 def _sim_tag(sig: dict[str, Any]) -> str:
     return " *(simulated)*" if sig.get("regime_simulated") else ""
 
@@ -124,6 +137,16 @@ def _verdict_badge(verdict: str) -> str:
     }.get(verdict, verdict)
 
 
+def _outcome_badge(verdict: str, *, is_hold: bool) -> str:
+    """Verdict badge for a ledger row; a HOLD moved nothing, so it is not shown as approved."""
+    return "⏸️ HOLD (no trade)" if is_hold else _verdict_badge(verdict)
+
+
+def _state_label(state: str, *, is_sim: bool) -> str:
+    """`PROPOSED` is the state of a Dry-Run trade that was ruled on but never executed."""
+    return "SIMULATED" if is_sim and state == "PROPOSED" else state
+
+
 def _inject_clean_chrome_css() -> None:
     st.markdown(
         """
@@ -170,7 +193,10 @@ def _quantitative_rule_reason(
     if rule_id == "R4_HARD_PER_TRADE_CAP":
         return f"{_fmt_hbar(amt)} > {_fmt_hbar(hard_cap)} hard cap"
     if rule_id == "R5_ROLLING_WINDOW_CAP":
-        return f"24h cumulative spend exceeds {_fmt_hbar(roll_cap)} cap"
+        return (
+            f"this {_fmt_hbar(amt)} order would push 24h spend past the "
+            f"{_fmt_hbar(roll_cap)} cap"
+        )
     if rule_id == "R6_POSSIBLE_STRUCTURING":
         return f"≥ 3 rapid splits > {_fmt_hbar(auto_cap * 2)}"
     if rule_id == "R7_HITL_ESCALATION":
@@ -400,7 +426,8 @@ def main() -> None:
     with st.container(border=True):
         st.markdown(
             f"**On-Chain Verification (Hedera `{str(ready['hedera_network']).upper()}` · "
-            f"LLM `{str(ready['llm_mode']).upper()}` · Pinned Mandate `{mandate_hash_short}`)**"
+            f"Strategist `{'LIVE MODEL' if ready['llm_mode'] == 'live' else 'OFFLINE FAKE'}` · "
+            f"Pinned Mandate `{mandate_hash_short}`)**"
         )
         r1 = st.columns(4)
         r1[0].markdown(
@@ -455,7 +482,14 @@ def main() -> None:
         agent_b = telemetry["agent_balances"]
         guard_b = telemetry["guardian_balances"]
         pool = telemetry["pool"]
-        bal[0].metric("Agent Tier-1 Float", _fmt_hbar(agent_b["hbar_tinybars"]))
+        usable_float = max(0, int(agent_b["hbar_tinybars"]) - 100_000_000)
+        bal[0].metric(
+            "Agent Tier-1 Float",
+            _fmt_hbar(agent_b["hbar_tinybars"]),
+            delta=f"{_fmt_hbar(usable_float)} usable",
+            delta_color="off",
+            help="The agent keeps 1 HBAR for gas, so this is what a Tier-1 trade can spend.",
+        )
         bal[1].metric("Agent SAUCE Balance", _fmt_sauce(agent_b["sauce_base_units"]))
         bal[2].metric("Guardian Vault HBAR", _fmt_hbar(guard_b["hbar_tinybars"]))
         pool_hbar = pool["reserve_in_base_units"] / 100_000_000
@@ -475,7 +509,7 @@ def main() -> None:
     caps[3].metric("Max Slippage Ceiling", f"{mandate['max_slippage_bps']} bps")
 
     # Above-the-fold Start Here flow + Immediate Result Card
-    st.subheader("🚀 Start Here — 3-Step Guided Demo Flow")
+    st.subheader("🚀 Start Here — Guided Demo Flow")
 
     # Execution mode selector (zero-spend simulation vs PIN-gated live settlement)
     mode_c1, mode_c2 = st.columns([2, 1.5])
@@ -515,32 +549,12 @@ def main() -> None:
 
     live_locked = not is_dry_run and live_pin_required and not operator_pin.strip()
 
-    # Autonomous cycle: no operator order, the strategist chooses size, slippage, or HOLD.
-    if st.button(
-        "🤖 Autonomous Cycle — Strategist Decides Size, Slippage, or HOLD",
-        use_container_width=True,
-        key="auto_btn",
-        disabled=live_locked,
-        help=(
-            "Sends no operator order. The strategist reads the measured x402 signal, quote "
-            "ladder, and desk budget and proposes its own trade; R1–R7 still decide."
-        ),
-    ):
-        auto_payload: dict[str, Any] = {
-            "idempotency_key": f"ui-autonomous-{uuid.uuid4().hex[:8]}",
-            "scenario_hint": "autonomous",
-            "dry_run": is_dry_run,
-        }
-        if operator_pin:
-            auto_payload["operator_pin"] = operator_pin
-        _run_cycle_action(auto_payload, label="Autonomous Cycle", is_dry_run=is_dry_run)
-
     # Primary 3-step recommended buttons (cobalt blue primary buttons via theme)
     primary_cols = st.columns(3)
     primary_scenarios = [
-        ("1️⃣ Smart-DCA 2 HBAR (APPROVED)", "approved_dca", None, "primary"),
-        ("2️⃣ Tier-2 10 HBAR (REFER → HITL)", "refer_large", None, "primary"),
-        ("3️⃣ Urgent 500 bps Order (DECLINED R3)", "decline_slippage", None, "secondary"),
+        ("1️⃣ Smart-DCA 2 HBAR · within Tier-1 cap", "approved_dca", None, "primary"),
+        ("2️⃣ Tier-2 10 HBAR · above Tier-1 cap", "refer_large", None, "primary"),
+        ("3️⃣ Urgent Order · 500 bps slippage", "decline_slippage", None, "secondary"),
     ]
     for idx, (label, hint, regime, btn_type) in enumerate(primary_scenarios):
         with primary_cols[idx]:
@@ -561,6 +575,39 @@ def main() -> None:
                 if operator_pin:
                     payload["operator_pin"] = operator_pin
                 _run_cycle_action(payload, label=label, is_dry_run=is_dry_run)
+
+    # Autonomous cycle: no operator order, the strategist chooses size, slippage, or HOLD.
+    if st.button(
+        "4️⃣ Autonomous Cycle — Strategist Decides Size, Slippage, or HOLD",
+        use_container_width=True,
+        key="auto_btn",
+        disabled=live_locked,
+        help=(
+            "Sends no operator order. The strategist reads the measured x402 signal, quote "
+            "ladder, and desk budget and proposes its own trade; R1–R7 still decide."
+        ),
+    ):
+        auto_payload: dict[str, Any] = {
+            "idempotency_key": f"ui-autonomous-{uuid.uuid4().hex[:8]}",
+            "scenario_hint": "autonomous",
+            "dry_run": is_dry_run,
+        }
+        if operator_pin:
+            auto_payload["operator_pin"] = operator_pin
+        _run_cycle_action(auto_payload, label="Autonomous Cycle", is_dry_run=is_dry_run)
+
+    # Say what each order normally produces, and when live state changes that.
+    window_left = max(0, int(roll_cap) - rolling_24h)
+    st.caption(
+        "With budget available these produce `APPROVED`, `REFER` to the Guardian, and `DECLINED` "
+        "by R3. Outcomes follow live balances and the 24h window "
+        f"(`{_fmt_hbar(window_left)}` left of `{_fmt_hbar(int(roll_cap))}`)."
+    )
+    if window_left < 1_000_000_000:
+        st.caption(
+            f"⚠️ Only `{_fmt_hbar(window_left)}` is left in the 24h window, so the 10 HBAR order "
+            "is declined by R5 instead of referred until earlier swaps age out."
+        )
 
     # Latest Cycle Result Card OR Friendly Error Banner — IMMEDIATELY below the 3 buttons!
     if "last_error" in st.session_state:
@@ -621,7 +668,7 @@ def main() -> None:
         with st.container(border=True):
             st.info(
                 f"**Latest Cycle `{rec['cycle_id']}`** · {verdict_label} · "
-                f"State: `{rec['state']}` · {rule_summary}{sim_tag}"
+                f"State: `{_state_label(rec['state'], is_sim=is_sim)}` · {rule_summary}{sim_tag}"
             )
             if llm_degraded:
                 st.warning(
@@ -638,6 +685,7 @@ def main() -> None:
                 f"**Self-Hosted x402 Signal:** `{sig['regime']}`{_sim_tag(sig)}  \n"
                 f"**Realized Volatility:** {_fmt_vol(sig)}  \n"
                 f"{_fmt_price_path(sig)}"
+                f"{_fmt_pool_line(rec.get('pool_snapshot'))}"
                 f"**Paid:** `{_fmt_hbar(sig['payment_amount_tinybars'])}`  \n"
                 f"{x402_tx_line}"
             )
@@ -732,7 +780,8 @@ def main() -> None:
             "For Tier-2 `REFER` orders, the Agent submits a native Hedera **`ScheduleCreate`** "
             "releasing the HBAR tranche from the Vault with the cycle/proposal hash in its memo; "
             "once the separate Guardian key submits **`ScheduleSign`**, the Agent executes the "
-            "approved SaucerSwap swap."
+            "approved SaucerSwap swap. A smaller trade escalated by a volatile regime or a "
+            "strategist dissent is released the same way, so its Vault Release equals the trade."
         )
         st.markdown("\n".join(legend_rows) + "\n\n" + custody_note)
 
@@ -741,9 +790,9 @@ def main() -> None:
     with st.expander(extra_title, expanded=False):
         extra_cols = st.columns(3)
         extra_scenarios = [
-            ("🟡 Simulated High-Vol Signal (REFER R7)", "approved_dca", "HIGH_VOL"),
-            ("🔴 Oversized 30 HBAR Cap (DECLINED R4)", "decline_cap", None),
-            ("🔴 Split Structuring Probe (DECLINED R6)", "structuring_probe", None),
+            ("🟡 Simulated High-Vol Signal · 2 HBAR", "approved_dca", "HIGH_VOL"),
+            ("🔴 Oversized Order · 30 HBAR", "decline_cap", None),
+            ("🔴 Split Structuring Probe · 4.5 HBAR", "structuring_probe", None),
         ]
         for idx, (label, hint, regime) in enumerate(extra_scenarios):
             with extra_cols[idx]:
@@ -819,7 +868,7 @@ def main() -> None:
     if total_pending == 0:
         st.caption(
             "No pending Hedera ScheduleCreate proposals yet. Run "
-            "**2️⃣ Tier-2 10 HBAR (REFER → HITL)** above (Dry-Run or Live) to preview the queue."
+            "**2️⃣ Tier-2 10 HBAR** above (Dry-Run or Live); an order that is referred appears here."
         )
     else:
         if pending_live:
@@ -921,8 +970,10 @@ def main() -> None:
             prop = cyc["proposal"]
             sig = cyc["x402_signal"]
             ts_str = _fmt_utc_from_hedera_ts(cyc.get("created_at"))
+            is_hold_row = prop["action"] == "HOLD"
             header = (
-                f"🧪 DRY-RUN · {_verdict_badge(dec['verdict'])} · `{cyc['cycle_id']}` · "
+                f"🧪 DRY-RUN · {_outcome_badge(dec['verdict'], is_hold=is_hold_row)} · "
+                f"`{cyc['cycle_id']}` · "
                 f"{_fmt_hbar(prop['amount_in_base_units'])} · {ts_str} · 0 HBAR spent"
             )
             with st.expander(header):
@@ -954,8 +1005,8 @@ def main() -> None:
             seq = hcs.get("sequence_number")
             ts_str = _fmt_utc_from_hedera_ts(cyc.get("created_at"))
             header = (
-                f"{_verdict_badge(dec['verdict'])} · `{cyc['cycle_id']}` · "
-                f"{_fmt_hbar(prop['amount_in_base_units'])} · "
+                f"{_outcome_badge(dec['verdict'], is_hold=prop['action'] == 'HOLD')} · "
+                f"`{cyc['cycle_id']}` · {_fmt_hbar(prop['amount_in_base_units'])} · "
                 f"State: `{cyc['state']}` · {ts_str} · HCS Seq #{seq or 'PENDING'}"
             )
             with st.expander(header):
@@ -995,7 +1046,8 @@ def main() -> None:
             verdict = str(item.get("verdict") or "UNKNOWN")
             seq = item.get("hcs_sequence_number")
             header = (
-                f"{_verdict_badge(verdict)} · `{item['cycle_id']}` · {amt_str} · "
+                f"{_outcome_badge(verdict, is_hold=item['state'] == 'HOLD_RECORDED')} · "
+                f"`{item['cycle_id']}` · {amt_str} · "
                 f"State: `{item['state']}` · {ts_str} · HCS Seq #{seq} (Hydrated from Mirror)"
             )
             with st.expander(header):

@@ -229,3 +229,49 @@ def test_cockpit_ui_heartbeat_panel_arms_and_stops_with_operator_pin(tmp_path: P
             status = client.get("/api/v1/heartbeat").json()
             assert status["running"] is False
             assert status["pending_tick"] is None
+
+
+def test_cockpit_ui_shows_holds_window_state_and_pool_facts_accurately(tmp_path: Path) -> None:
+    """Regressions from an external test run of the public cockpit."""
+    settings = SentinelSettings(
+        hedera_network="mock",
+        llm_mode="fake",
+        db_path=str(tmp_path / "ui_labels.sqlite3"),
+        signal_oracle_url="http://testserver/x402/signal",
+        demo_live_pin="operator-pin",  # with a PIN configured the cockpit opens in Dry-Run
+    )
+    client = TestClient(create_app(settings=settings))
+    get_fn, post_fn = _patch_httpx_to_testclient(client)
+
+    def texts(at: AppTest) -> str:
+        blocks = [*at.info, *at.success, *at.warning, *at.markdown, *at.caption]
+        return "\n".join(str(b.value) for b in blocks)
+
+    with patch("httpx.get", side_effect=get_fn), patch("httpx.post", side_effect=post_fn):
+        at = AppTest.from_file(COCKPIT_PATH, default_timeout=15)
+        at.run()
+        assert not at.exception
+
+        # Button labels describe the order; none promises a verdict that live state can change.
+        labels = [b.label for b in at.button]
+        assert not any("REFER → HITL" in label or "DECLINED R" in label for label in labels)
+        assert any(s.value == "🚀 Start Here — Guided Demo Flow" for s in at.subheader)
+        assert "Outcomes follow live balances and the 24h window" in texts(at)
+        assert any(str(m.delta).endswith("HBAR usable") for m in at.metric)
+
+        # A simulated trade is not shown as two competing statuses.
+        next(b for b in at.button if "Smart-DCA 2 HBAR" in b.label).click().run()
+        assert not at.exception
+        card = texts(at)
+        assert "State: `SIMULATED`" in card
+        assert "State: `PROPOSED`" not in card
+        # The reserves and spot the thesis quotes are on the card to check against.
+        assert "**Pool:** `75,353.07 HBAR` / `4,296,611.44 SAUCE` · spot `57.02 SAUCE/HBAR`" in card
+
+        # A HOLD moved nothing: neither the card nor its ledger row calls it approved.
+        at.text_input[0].set_value("hold")
+        next(b for b in at.button if b.label == "Run Instruction").click().run()
+        assert not at.exception
+        hold_rows = [e.label for e in at.expander if "0.00 HBAR" in e.label]
+        assert hold_rows
+        assert all("HOLD (no trade)" in row and "APPROVED" not in row for row in hold_rows)
