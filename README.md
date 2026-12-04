@@ -25,11 +25,27 @@
 
 Most hackathon DeFi agents hand raw wallet keys straight to an LLM calling `swap()`. One hallucinated amount, thin-liquidity slippage spike, or prompt-injected trade instruction causes irreversible on-chain loss.
 
+This is already happening:
+- In May 2026 a hidden prompt reportedly led the automation behind a Grok-connected wallet on Base to send out roughly 3 billion DRB tokens, estimated at $155,000–$174,000. Cointelegraph's read of it: "The real failure was authorization, not interpretation." ([Cointelegraph, May 2026](https://cointelegraph.com/news/grok-bankr-wallet-free-nft-prompt-injection); [OECD.AI incident monitor](https://oecd.ai/en/incidents/2026-05-04-4a73))
+- Chainalysis counted over $3.41 billion in crypto stolen between January and early December 2025. ([The Block, Dec 18, 2025](https://www.theblock.co/post/382477/crypto-hack-2025-chainalysis))
+
+An agent that can be talked into a transfer needs limits that do not depend on what it was told. That is the layer SentinelDesk builds.
+
 **SentinelDesk** cleanly decouples **probabilistic LLM market reasoning** from **deterministic financial authority** on Hedera:
 - **Google ADK (Gemini 4 Neon, with Gemini 3.6 Flash as fallback)** reasons over live Hedera Mirror Node balances, live SaucerSwap V1 pool depth, and a live market-regime signal paid via **x402 (Blocky402)**—and outputs *only* a typed `TradeProposal` (`tools=[]`, zero signing keys).
 - A **pure deterministic guardrail engine (`R1–R7`)** running strictly in exact integer base units evaluates every proposal into **`APPROVED`**, **`REFER`**, or **`DECLINED`**.
 - **Physical Two-Key On-Chain Custody:** The Agent hot sub-account ([`0.0.6884662`](https://hashscan.io/testnet/account/0.0.6884662)) is tightly capped at a **`6.00 HBAR` Tier-1 float** (`5.00 HBAR` Tier-1 Auto Cap + `1.00 HBAR` gas reserve), while treasury capital (`~961 HBAR`) sits in the isolated **Guardian Vault** ([`0.0.11718200`](https://hashscan.io/testnet/account/0.0.11718200)). Any trade above the `5.00 HBAR` Tier-1 cap physically requires funding via a native Hedera `ScheduleSign` from the Guardian key.
 - Every verdict, `primary_rule`, x402 payment, swap hash, and `ScheduleCreate` ID is anchored immutably onto a public **HCS-14** Hedera Consensus Service topic verifiable on HashScan and hydrated on cold start so rolling `24h` velocity and ledger history survive container restarts.
+
+---
+
+## Who It Is For
+
+- **Treasuries and small funds on Hedera** that want scheduled accumulation or rebalancing without giving a model a key that can move the treasury. The agent works from a capped float; anything larger needs a second key.
+- **Teams building trading agents** that need a guardrail and approval layer between the model and the chain, rather than writing one per agent.
+- **Whoever has to answer for the agent afterwards.** Every decision, including the ones that moved nothing, is on a public HCS topic with the rule that decided it and the schedule that triggered it.
+
+The working hypotheses behind this, and what would have to be true for it to be a business, are in the [lean canvas](docs/lean-canvas.md).
 
 ---
 
@@ -175,7 +191,38 @@ See [`DEPLOYMENT.md`](DEPLOYMENT.md) for the non-root two-service Cloud Run setu
 
 ---
 
+## On-Chain Footprint Per Agent
+
+Every cycle leaves Hedera transactions behind, whether or not it trades. Counted from this deployment's own Testnet history:
+
+| Cycle outcome | Transactions | What they are |
+| :--- | :---: | :--- |
+| `HOLD` or `DECLINED` | 2 | x402 signal payment, HCS audit message |
+| `APPROVED` swap | 3 | the two above, plus the SaucerSwap swap |
+| `REFER`, signed by the Guardian | 7 | x402 payment, `ScheduleCreate`, HCS message, `ScheduleSign`, scheduled Vault transfer, swap, HCS message |
+| Each heartbeat tick, in addition | 2 | `ScheduleCreate`, scheduled tick message |
+
+One desk is three accounts (agent, Guardian Vault, signal vendor) and one HCS topic. With the heartbeat armed at the default 15-minute cadence and its cap of 48 ticks per UTC day, a single agent that only holds still produces about 190 transactions a day (48 × 4), and more on days it trades.
+
+The counts are transactions the desk and its Guardian submit; Hedera records each swap's token movements as child records on top of them. These are Testnet numbers from one desk run by one operator. Mainnet is blocked in v0.1, so there is no mainnet activity to report.
+
+---
+
+## Roadmap
+
+In order, each item closes a boundary documented above:
+
+1. **Guardian key out of the API runtime.** A hardware wallet, Cloud KMS, or MPC signer, so a compromise of the service cannot sign Guardian approvals.
+2. **Schedule the trade, not only its funding.** Use HIP-1215 scheduled contract calls so the Guardian's signature releases the swap itself.
+3. **Heartbeat without a watcher.** Move the tick to a Hedera Schedule Service system-contract call that re-schedules itself.
+4. **Two-sided mandates.** `SAUCE → HBAR` exits and rebalancing, with realized PnL in the audit record.
+5. **Independent signals.** Buy from third-party x402 endpoints, and sell the measured pool signal to other agents.
+6. **Mainnet, after an external review** of the guardrails and key handling, starting with one pair and small caps.
+
+---
+
 ## Transparency, Specs & AI Disclosure
 - Architecture & Invariants Spec: [`docs/specs/01-architecture.md`](docs/specs/01-architecture.md)
 - Versioned Strategist Prompt: [`src/sentinel_desk/agent/prompts/defi_strategist.v2.md`](src/sentinel_desk/agent/prompts/defi_strategist.v2.md) (previous: [`v1`](src/sentinel_desk/agent/prompts/defi_strategist.v1.md))
 - AI Tool Disclosure & Human Ownership: [`AI_DISCLOSURE.md`](AI_DISCLOSURE.md)
+- Lean Canvas (working hypotheses): [`docs/lean-canvas.md`](docs/lean-canvas.md)
