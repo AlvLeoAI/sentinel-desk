@@ -26,8 +26,8 @@
 Most hackathon DeFi agents hand raw wallet keys straight to an LLM calling `swap()`. One hallucinated amount, thin-liquidity slippage spike, or prompt-injected trade instruction causes irreversible on-chain loss.
 
 This is already happening:
-- In May 2026 a hidden prompt reportedly led the automation behind a Grok-connected wallet on Base to send out roughly 3 billion DRB tokens, estimated at $155,000–$174,000. Cointelegraph's read of it: "The real failure was authorization, not interpretation." ([Cointelegraph, May 2026](https://cointelegraph.com/news/grok-bankr-wallet-free-nft-prompt-injection); [OECD.AI incident monitor](https://oecd.ai/en/incidents/2026-05-04-4a73))
-- Chainalysis counted over $3.41 billion in crypto stolen between January and early December 2025. ([The Block, Dec 18, 2025](https://www.theblock.co/post/382477/crypto-hack-2025-chainalysis))
+- In May 2026 a hidden prompt reportedly led the automation behind a Grok-connected wallet on Base to send out roughly 3 billion DRB tokens, estimated at USD 155,000–174,000. Cointelegraph's read of it: "The real failure was authorization, not interpretation." ([Cointelegraph, May 2026](https://cointelegraph.com/news/grok-bankr-wallet-free-nft-prompt-injection); [OECD.AI incident monitor](https://oecd.ai/en/incidents/2026-05-04-4a73))
+- Chainalysis counted over USD 3.41 billion in crypto stolen between January and early December 2025. ([The Block, Dec 18, 2025](https://www.theblock.co/post/382477/crypto-hack-2025-chainalysis))
 
 An agent that can be talked into a transfer needs limits that do not depend on what it was told. That is the layer SentinelDesk builds.
 
@@ -54,11 +54,12 @@ The working hypotheses behind this, and what would have to be true for it to be 
 | Milestone | On-Chain Artifact | HashScan Verification |
 | :--- | :--- | :--- |
 | **3-Account Custody & Vendor Split** | Agent Hot Float (capped at `6.00 HBAR`) · Guardian Vault (`1,048.50 HBAR` at the sweep) · Dedicated x402 Vendor · live balances on the linked accounts | [Agent `0.0.6884662`](https://hashscan.io/testnet/account/0.0.6884662) · [Vault `0.0.11718200`](https://hashscan.io/testnet/account/0.0.11718200) · [Vendor `0.0.11719837`](https://hashscan.io/testnet/account/0.0.11719837) · [Vault Sweep Tx](https://hashscan.io/testnet/transaction/0.0.6884662-1796336795-134013414) |
-| **HCS-14 Identity & Audit Topic** | `uaid:aid:sentinel-desk;uid=0.0.6884662` · Pinned immutable `mandate_hash=f1afe5d587ab4889` (Seq #8–14) | [Topic `0.0.11718201`](https://hashscan.io/testnet/topic/0.0.11718201) |
+| **HCS-14 Identity & Audit Topic** | `uaid:aid:sentinel-desk;uid=0.0.6884662` · Pinned immutable `mandate_hash=f1afe5d587ab4889` (Seq #8–19) | [Topic `0.0.11718201`](https://hashscan.io/testnet/topic/0.0.11718201) |
 | **x402 Paid Signal (Blocky402)** | Gas-sponsored `exact` HBAR settlement (`0.01 HBAR` Agent → Dedicated Vendor `0.0.11719837`, `feePayer: 0.0.7162784`) | [Tx `0.0.7162784@1796384171.225420713`](https://hashscan.io/testnet/transaction/0.0.7162784-1796384171-225420713) |
 | **Tier-1 `APPROVED` Swap** | Autonomous SaucerSwap V1 `WHBAR → SAUCE` swap (`0.0.19264`) from `6.00 HBAR` float | [Swap `0xa8f581d9...110793e`](https://hashscan.io/testnet/transaction/0xa8f581d99315a0310279f11cd77ece485fd84ac2786330c29a2153314110793e) |
 | **Tier-2 `REFER` Vault-Gated Swap** | `10 HBAR` swap gated from `6.00 HBAR` float via `ScheduleCreate` + Guardian `ScheduleSign` (28.4s review gap, HCS Seq #12 & #14) | [Schedule `0.0.11727869`](https://hashscan.io/testnet/schedule/0.0.11727869) → [Sign Tx](https://hashscan.io/testnet/transaction/0.0.11718200-1796384216-129728794) → [Swap `0x5441f9a1...21ea123c`](https://hashscan.io/testnet/transaction/0x5441f9a1e38f4994c0172b4080a9c819f10335537f49b66e08f43c0c21ea123c) |
 | **`DECLINED` Guardrail Block** | `R3_MAX_SLIPPAGE_EXCEEDED` — 0 tinybars moved, denial logged on-chain | [HCS Seq #13 on Topic `0.0.11718201`](https://hashscan.io/testnet/topic/0.0.11718201) |
+| **Autonomous Heartbeat (HIP-423)** | Self-scheduled HCS tick firing a live autonomous cycle (`HOLD`, HCS Seq #15–16) + Operator `ScheduleDelete` kill switch | [Tick `0.0.11729023`](https://hashscan.io/testnet/schedule/0.0.11729023) · [Deleted Tick `0.0.11729579`](https://hashscan.io/testnet/schedule/0.0.11729579) |
 
 ---
 
