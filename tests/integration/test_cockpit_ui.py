@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import httpx
 from fastapi.testclient import TestClient
 from streamlit.testing.v1 import AppTest
 
@@ -325,3 +326,22 @@ def test_cockpit_ui_uses_emoji_only_for_state_never_for_decoration(tmp_path: Pat
             "3. Urgent Order · 500 bps slippage",
             "4. Autonomous Cycle — Strategist Decides Size, Slippage, or HOLD",
         ]
+
+
+def test_cockpit_ui_waits_for_a_cold_api_and_explains_an_unreachable_one() -> None:
+    """The public API scales to zero; its first response can take longer than a normal call."""
+    seen: list[tuple[str, float]] = []
+
+    def slow_then_down(url: str, timeout: float = 20.0) -> Any:
+        seen.append((url.split("127.0.0.1:8000", 1)[-1], timeout))
+        raise httpx.ReadTimeout("The read operation timed out")
+
+    with patch("httpx.get", side_effect=slow_then_down):
+        at = AppTest.from_file(COCKPIT_PATH, default_timeout=15)
+        at.run()
+        assert not at.exception
+
+    # The first call of a visit gets a cold-start allowance well above a normal request.
+    assert seen[0][0] == "/health/ready"
+    assert seen[0][1] >= 60.0
+    assert any("Cannot reach SentinelDesk API" in e.value for e in at.error)

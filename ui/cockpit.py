@@ -16,8 +16,13 @@ import streamlit as st
 API_BASE_URL = os.getenv("SENTINEL_API_URL", "http://127.0.0.1:8000").rstrip("/")
 
 
-def _api_get(path: str) -> dict[str, Any]:
-    resp = httpx.get(f"{API_BASE_URL}{path}", timeout=20.0)
+# The API scales to zero on Cloud Run and takes about 25 s to start, so the first call of a
+# visit waits longer than the rest.
+API_WAKE_TIMEOUT_SECONDS = 75.0
+
+
+def _api_get(path: str, *, timeout: float = 20.0) -> dict[str, Any]:
+    resp = httpx.get(f"{API_BASE_URL}{path}", timeout=timeout)
     resp.raise_for_status()
     return resp.json()
 
@@ -400,11 +405,20 @@ def main() -> None:
     )
 
     try:
-        ready = _api_get("/health/ready")
+        with st.spinner(
+            "Connecting to the SentinelDesk API. After idle time it takes about 30 seconds "
+            "to wake up."
+        ):
+            ready = _api_get("/health/ready", timeout=API_WAKE_TIMEOUT_SECONDS)
         mandate_info = _api_get("/api/v1/mandate")
     except Exception as exc:
         st.error(f"Cannot reach SentinelDesk API at `{API_BASE_URL}`: {exc}")
-        st.info("Start FastAPI first: `uv run uvicorn sentinel_desk.api.main:app --port 8000`")
+        if "127.0.0.1" in API_BASE_URL or "localhost" in API_BASE_URL:
+            st.info(
+                "Start FastAPI first: `uv run uvicorn sentinel_desk.api.main:app --port 8000`"
+            )
+        else:
+            st.info("The API may still be starting. Reload the page in a few seconds.")
         return
 
     telemetry: dict[str, Any] | None = None
