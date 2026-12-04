@@ -14,6 +14,10 @@ from google.genai import types
 from pydantic import BaseModel, Field
 
 from sentinel_desk.domain.errors import InfrastructureUnavailableError
+from sentinel_desk.domain.guardrails import (
+    estimate_price_impact_bps,
+    quote_constant_product_out,
+)
 from sentinel_desk.domain.models import (
     HistoricalSwap,
     MarketRegime,
@@ -73,6 +77,60 @@ _DESK_ORDER_PRESETS: dict[str, str] = {
 }
 
 
+_PRESET_PREVIEW_TINYBARS: dict[str, int] = {
+    "approved_dca": 200_000_000,
+    "refer_large": 1_000_000_000,
+    "decline_slippage": 200_000_000,
+    "decline_cap": 3_000_000_000,
+    "structuring_probe": 450_000_000,
+    "hold": 0,
+}
+
+
+def build_preset_degraded_proposal(
+    *,
+    mandate: TradeMandate,
+    pool: PoolSnapshot,
+    signal: X402SignalReceipt,
+    scenario_hint: str | None,
+) -> TradeProposal | None:
+    """Deterministic fallback proposal for known Dry-Run presets when Gemini times out."""
+    key = (scenario_hint or "approved_dca").strip().lower()
+    if key not in _PRESET_PREVIEW_TINYBARS:
+        return None
+    fallback_thesis = (
+        "Gemini strategist temporarily unavailable after retry — deterministic R1–R7 "
+        "guardrails evaluated this order directly against live Hedera Mirror Node and "
+        "SaucerSwap pool telemetry."
+    )
+    if key == "hold":
+        return TradeProposal(
+            action=TradeAction.HOLD,
+            token_in=pool.token_in,
+            token_out=pool.token_out,
+            router_id=pool.router_id,
+            amount_in_base_units=0,
+            max_slippage_bps=0,
+            thesis=fallback_thesis,
+            cited_signal_id=signal.signal_id,
+        )
+    if key == "decline_slippage":
+        slip = min(10_000, mandate.max_slippage_bps + 350)
+    else:
+        slip = min(100, mandate.max_slippage_bps)
+    amount = _PRESET_PREVIEW_TINYBARS[key]
+    return TradeProposal(
+        action=TradeAction.SWAP,
+        token_in=pool.token_in,
+        token_out=pool.token_out,
+        router_id=pool.router_id,
+        amount_in_base_units=amount,
+        max_slippage_bps=slip,
+        thesis=fallback_thesis,
+        cited_signal_id=signal.signal_id,
+    )
+
+
 def _resolve_desk_order(scenario_hint: str | None) -> str:
     if not scenario_hint or not scenario_hint.strip():
         return _DESK_ORDER_PRESETS["approved_dca"]
@@ -96,8 +154,19 @@ def build_strategist_context_json(
     implied_spot = (
         round(pool_reserve_sauce / pool_reserve_hbar, 2) if pool_reserve_hbar > 0 else 0.0
     )
-    curve_impact_per_10_hbar_bps = (
-        round((10.0 / pool_reserve_hbar) * 10_000, 2) if pool_reserve_hbar > 0 else 0.0
+    key = (scenario_hint or "approved_dca").strip().lower()
+    preview_amt = _PRESET_PREVIEW_TINYBARS.get(key, 200_000_000)
+    expected_out = quote_constant_product_out(
+        preview_amt, pool.reserve_in_base_units, pool.reserve_out_base_units
+    )
+    total_cost_bps = estimate_price_impact_bps(
+        preview_amt, expected_out, pool.reserve_in_base_units, pool.reserve_out_base_units
+    )
+    curve_shift_bps = max(0, total_cost_bps - 30)
+    curve_shift_label = (
+        "< 1 bp"
+        if curve_shift_bps == 0
+        else ("1 bp" if curve_shift_bps == 1 else f"{curve_shift_bps} bps")
     )
     payload = {
         "now_utc": now_utc.isoformat(),
@@ -123,7 +192,9 @@ def build_strategist_context_json(
             "pool_reserve_sauce": pool_reserve_sauce,
             "implied_spot_sauce_per_hbar": implied_spot,
             "amm_fee_bps": 30,
-            "curve_impact_bps_per_10_hbar": curve_impact_per_10_hbar_bps,
+            "computed_execution_cost_bps": total_cost_bps,
+            "computed_curve_shift_bps": curve_shift_bps,
+            "computed_curve_shift_label": curve_shift_label,
             "spot_price_scaled_1e8": pool.spot_price_scaled_1e8,
         },
         "x402_signal": {
@@ -140,11 +211,7 @@ def build_strategist_context_json(
     return json.dumps(payload, sort_keys=True)
 
 
-DEFAULT_FALLBACK_MODELS: tuple[str, ...] = (
-    "gemini-3.6-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-3.8-flash",
-)
+DEFAULT_FALLBACK_MODELS: tuple[str, ...] = ("gemini-3.6-flash",)
 TRANSIENT_ERROR_MARKERS: tuple[str, ...] = (
     "503",
     "429",
@@ -193,8 +260,8 @@ class GoogleAdkDeFiStrategist:
         *,
         model: str = "gemini-3.5-flash-lite",
         fallback_models: tuple[str, ...] = DEFAULT_FALLBACK_MODELS,
-        timeout_seconds: float = 14.0,
-        retry_delay_seconds: float = 0.6,
+        timeout_seconds: float = 6.0,
+        retry_delay_seconds: float = 0.2,
     ) -> None:
         self.model = model
         # Preserve retry order while avoiding immediate back-to-back duplicate on the same model
@@ -220,7 +287,10 @@ class GoogleAdkDeFiStrategist:
             disallow_transfer_to_peers=True,
             generate_content_config=types.GenerateContentConfig(
                 temperature=0.0,
-                max_output_tokens=512,
+                max_output_tokens=1024,
+                thinking_config=types.ThinkingConfig(
+                    thinking_level=types.ThinkingLevel.MINIMAL,
+                ),
             ),
         )
 

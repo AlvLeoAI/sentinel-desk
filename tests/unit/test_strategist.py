@@ -169,7 +169,8 @@ def test_context_json_translates_presets_and_includes_human_reserves(
     assert "pool_reserve_hbar" in ctx
     assert "pool_reserve_sauce" in ctx
     assert "implied_spot_sauce_per_hbar" in ctx
-    assert "curve_impact_bps_per_10_hbar" in ctx
+    assert "computed_execution_cost_bps" in ctx
+    assert "computed_curve_shift_label" in ctx
     assert "amm_fee_bps" in ctx
     assert "500 bps" in ctx
 

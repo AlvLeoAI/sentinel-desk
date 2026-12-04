@@ -8,8 +8,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sentinel_desk.adapters.x402.signal_server import SignalRequestDTO, compute_market_signal
+from sentinel_desk.agent.strategist import build_preset_degraded_proposal
 from sentinel_desk.config import SentinelSettings, build_default_mandate
-from sentinel_desk.domain.errors import DailyLlmBudgetExceededError, ScheduleApprovalError
+from sentinel_desk.domain.errors import (
+    DailyLlmBudgetExceededError,
+    InfrastructureUnavailableError,
+    ScheduleApprovalError,
+)
 from sentinel_desk.domain.guardrails import evaluate_trade_proposal
 from sentinel_desk.domain.models import (
     CycleState,
@@ -331,15 +336,32 @@ class SentinelOrchestrator:
             token_in=pair.token_in,
             since_utc=window_start,
         )
-        proposal = await self.strategist.propose_trade(
-            mandate=mandate,
-            mirror=mirror,
-            pool=pool,
-            signal=signal,
-            recent_swaps=recent_swaps,
-            now_utc=now_utc,
-            scenario_hint=scenario_hint,
-        )
+        dry_run_strategist_degraded = False
+        try:
+            proposal = await self.strategist.propose_trade(
+                mandate=mandate,
+                mirror=mirror,
+                pool=pool,
+                signal=signal,
+                recent_swaps=recent_swaps,
+                now_utc=now_utc,
+                scenario_hint=scenario_hint,
+            )
+        except InfrastructureUnavailableError as exc:
+            if dry_run and exc.dependency == "llm_strategist":
+                fallback_prop = build_preset_degraded_proposal(
+                    mandate=mandate,
+                    pool=pool,
+                    signal=signal,
+                    scenario_hint=scenario_hint,
+                )
+                if fallback_prop is not None:
+                    proposal = fallback_prop
+                    dry_run_strategist_degraded = True
+                else:
+                    raise
+            else:
+                raise
 
         # 4. Pure deterministic 3-way Guardrail Engine (R1-R7)
         decision = evaluate_trade_proposal(
@@ -375,9 +397,16 @@ class SentinelOrchestrator:
                 decision=decision,
                 created_at=now_utc,
             )
+            dry_warnings = ["DRY_RUN_NO_ONCHAIN_SPEND"]
+            if dry_run_strategist_degraded:
+                dry_warnings.append("LLM_STRATEGIST_UNAVAILABLE_FALLBACK")
             return CycleRunEnvelope(
-                execution_status=ExecutionStatus.OK,
-                warnings=("DRY_RUN_NO_ONCHAIN_SPEND",),
+                execution_status=(
+                    ExecutionStatus.DEGRADED
+                    if dry_run_strategist_degraded
+                    else ExecutionStatus.OK
+                ),
+                warnings=tuple(dry_warnings),
                 record=record,
             )
 

@@ -434,6 +434,7 @@ def main() -> None:
         prop = rec["proposal"]
         sig = rec["x402_signal"]
         is_sim = "DRY_RUN_NO_ONCHAIN_SPEND" in (last.get("warnings") or [])
+        llm_degraded = "LLM_STRATEGIST_UNAVAILABLE_FALLBACK" in (last.get("warnings") or [])
         sim_tag = " · 🧪 DRY-RUN (0 HBAR spent)" if is_sim else ""
         rule_summary = _render_rule_verdict_summary(
             dec,
@@ -443,7 +444,11 @@ def main() -> None:
         )
         impact_bps = int(dec.get("estimated_price_impact_bps") or 0)
         curve_bps = max(0, impact_bps - 30)
-        curve_str = "< 1 bp" if curve_bps == 0 else f"{curve_bps} bps"
+        curve_str = (
+            "< 1 bp"
+            if curve_bps == 0
+            else ("1 bp" if curve_bps == 1 else f"{curve_bps} bps")
+        )
         exec_cost_str = f"`{impact_bps} bps` _(30 bps V1 fee + {curve_str} curve)_"
         exp_out = int(dec.get("expected_amount_out_base_units") or 0)
         slip_over_cap = int(prop["max_slippage_bps"]) > int(mandate["max_slippage_bps"])
@@ -458,11 +463,19 @@ def main() -> None:
                 f"(max `{prop['max_slippage_bps']} bps`)"
             )
         )
+        thesis_label = (
+            "**Strategist Status (Degraded Fallback):**" if llm_degraded else "**Thesis:**"
+        )
         with st.container(border=True):
             st.info(
                 f"**Latest Cycle `{rec['cycle_id']}`** · {_verdict_badge(dec['verdict'])} · "
                 f"State: `{rec['state']}` · {rule_summary}{sim_tag}"
             )
+            if llm_degraded:
+                st.warning(
+                    "⚠️ **Gemini strategist temporarily unavailable** — deterministic `R1–R7` "
+                    "guardrails still verified this order directly from live Hedera telemetry."
+                )
             dc = st.columns(3)
             x402_tx_line = (
                 "**Blocky402 Settlement:** `Simulated (0 HBAR)`"
@@ -480,7 +493,7 @@ def main() -> None:
                 f"**Expected / Min Out:** `{_fmt_sauce(exp_out)}` / "
                 f"`{_fmt_sauce(dec['min_amount_out_base_units'])}`  \n"
                 f"**Execution Cost:** {exec_cost_str}  \n"
-                f"**Thesis:** *{prop['thesis']}*"
+                f"{thesis_label} *{prop['thesis']}*"
             )
             if rec.get("swap_result"):
                 swap = rec["swap_result"]

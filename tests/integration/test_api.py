@@ -279,3 +279,48 @@ def test_api_enforces_daily_llm_budget_with_operator_reserve(tmp_path: Path) -> 
     )
     assert op_cap.status_code == 429
     assert op_cap.json()["error_code"] == "DAILY_LLM_BUDGET_EXCEEDED"
+
+
+def test_dry_run_preset_degrades_gracefully_on_llm_timeout_while_live_fails_closed(
+    tmp_path: Path,
+) -> None:
+    settings = SentinelSettings(
+        hedera_network="mock",
+        llm_mode="fake",
+        db_path=str(tmp_path / "api_degrade.sqlite3"),
+        signal_oracle_url="http://testserver/x402/signal",
+    )
+    app = create_app(settings=settings)
+    app.state.orchestrator.strategist = FakeDeFiStrategist(
+        fail_with=InfrastructureUnavailableError(
+            "Google ADK strategist (gemini-3.6-flash) failed: TimeoutError",
+            dependency="llm_strategist",
+        )
+    )
+    client = TestClient(app)
+
+    # 1. Dry-Run preset still returns deterministic R1-R7 REFER verdict cleanly (DEGRADED)
+    dry_refer = client.post(
+        "/api/v1/cycles/run",
+        json={"scenario_hint": "refer_large", "dry_run": True},
+    )
+    assert dry_refer.status_code == 200
+    body = dry_refer.json()
+    assert body["execution_status"] == "DEGRADED"
+    assert "LLM_STRATEGIST_UNAVAILABLE_FALLBACK" in body["warnings"]
+    assert body["record"]["decision"]["verdict"] == "REFER"
+    assert body["record"]["decision"]["primary_rule"] == "R7_HITL_ESCALATION"
+
+    # 2. Custom unparsed prompt in Dry-Run still fails closed (503) — never invents a parse
+    custom_fail = client.post(
+        "/api/v1/cycles/run",
+        json={"scenario_hint": "Swap 12 HBAR with 4% slippage", "dry_run": True},
+    )
+    assert custom_fail.status_code == 503
+
+    # 3. Live mode ALWAYS fails closed (503) on LLM failure — zero funds moved
+    live_fail = client.post(
+        "/api/v1/cycles/run",
+        json={"scenario_hint": "refer_large", "dry_run": False},
+    )
+    assert live_fail.status_code == 503
