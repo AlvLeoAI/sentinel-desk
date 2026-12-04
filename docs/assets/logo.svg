@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- SentinelDesk mark: a shield holding the three verdicts (approved, refer, declined). -->
+  <rect width="512" height="512" fill="#0E1117"/>
+  <path d="M256 80 L396 130 V252 C396 342 336 404 256 436 C176 404 116 342 116 252 V130 Z"
+        fill="#161B22" stroke="#F0F6FC" stroke-width="20" stroke-linejoin="round"/>
+  <circle cx="256" cy="186" r="30" fill="#3FB950"/>
+  <circle cx="256" cy="262" r="30" fill="#D29922"/>
+  <circle cx="256" cy="338" r="30" fill="#F85149"/>
+</svg>

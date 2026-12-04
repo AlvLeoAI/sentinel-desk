@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
+  <!-- SentinelDesk cover, 16:9. Colour is used only for the three verdicts, as in the cockpit. -->
+  <rect width="1280" height="720" fill="#0E1117"/>
+
+  <!-- Mark -->
+  <g transform="translate(96 96) scale(0.25)">
+    <path d="M256 80 L396 130 V252 C396 342 336 404 256 436 C176 404 116 342 116 252 V130 Z"
+          fill="#161B22" stroke="#F0F6FC" stroke-width="20" stroke-linejoin="round"/>
+    <circle cx="256" cy="186" r="30" fill="#3FB950"/>
+    <circle cx="256" cy="262" r="30" fill="#D29922"/>
+    <circle cx="256" cy="338" r="30" fill="#F85149"/>
+  </g>
+
+  <!-- Title and line -->
+  <text x="240" y="186" font-family="Noto Sans, DejaVu Sans, sans-serif" font-size="84"
+        font-weight="700" fill="#F0F6FC">SentinelDesk</text>
+  <text x="100" y="296" font-family="Noto Sans, DejaVu Sans, sans-serif" font-size="40"
+        fill="#F0F6FC">The model proposes. Code decides.</text>
+  <text x="100" y="350" font-family="Noto Sans, DejaVu Sans, sans-serif" font-size="40"
+        fill="#F0F6FC">A second key approves.</text>
+
+  <!-- Pipeline -->
+  <g font-family="Noto Sans, DejaVu Sans, sans-serif" font-size="24" fill="#F0F6FC">
+    <rect x="100" y="452" width="230" height="76" rx="12" fill="#161B22" stroke="#30363D" stroke-width="2"/>
+    <text x="215" y="498" text-anchor="middle">Paid x402 signal</text>
+
+    <rect x="390" y="452" width="230" height="76" rx="12" fill="#161B22" stroke="#30363D" stroke-width="2"/>
+    <text x="505" y="498" text-anchor="middle">AI strategist</text>
+
+    <rect x="680" y="452" width="230" height="76" rx="12" fill="#161B22" stroke="#30363D" stroke-width="2"/>
+    <text x="795" y="498" text-anchor="middle">Guardrails R1–R7</text>
+  </g>
+  <g stroke="#8B949E" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M338 490 H380"/><path d="M370 480 L382 490 L370 500"/>
+    <path d="M628 490 H670"/><path d="M660 480 L672 490 L660 500"/>
+    <path d="M918 490 H960"/><path d="M950 480 L962 490 L950 500"/>
+  </g>
+
+  <!-- Verdicts -->
+  <g font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="24" fill="#F0F6FC">
+    <circle cx="992" cy="444" r="11" fill="#3FB950"/>
+    <text x="1016" y="452">APPROVED</text>
+    <circle cx="992" cy="490" r="11" fill="#D29922"/>
+    <text x="1016" y="498">REFER</text>
+    <circle cx="992" cy="536" r="11" fill="#F85149"/>
+    <text x="1016" y="544">DECLINED</text>
+  </g>
+
+  <!-- Footer -->
+  <line x1="100" y1="610" x2="1180" y2="610" stroke="#30363D" stroke-width="2"/>
+  <text x="100" y="656" font-family="Noto Sans, DejaVu Sans, sans-serif" font-size="24" fill="#8B949E">Hedera Testnet · SaucerSwap · x402 · Consensus Service · Schedule Service</text>
+</svg>
