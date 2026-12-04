@@ -169,8 +169,47 @@ async def _run(*, target_float_tinybars: int, write_env: bool, skip_hcs: bool) -
                     f"  -> Post-split balances — Agent Float: {post_agent.hbar_tinybars / 1e8:.2f} "
                     f"HBAR | Guardian Vault: {post_guard.hbar_tinybars / 1e8:.2f} HBAR"
                 )
+        elif agent_snap.hbar_tinybars < target_float_tinybars - 50_000_000:
+            shortfall = target_float_tinybars - agent_snap.hbar_tinybars
+            print(
+                f"  -> Topping up {shortfall / 1e8:.2f} HBAR from Guardian Vault "
+                f"({guardian_id_str}) to Agent ({agent_id_str})..."
+            )
+            g_client = build_testnet_client(guardian_id_str, settings.guardian_private_key)
+            try:
+                topup_tx = (
+                    TransferTransaction()
+                    .add_hbar_transfer(AccountId.from_string(guardian_id_str), -shortfall)
+                    .add_hbar_transfer(AccountId.from_string(agent_id_str), shortfall)
+                    .set_transaction_memo("SentinelDesk Float Refill: Guardian -> Agent")
+                )
+                topup_receipt = topup_tx.execute(g_client)
+                tx_id = str(topup_receipt.transaction_id)
+                print(f"  -> Top-Up Tx: {tx_id}")
+                acct_part, rest_part = tx_id.split("@", 1)
+                print(
+                    "     HashScan: https://hashscan.io/testnet/transaction/"
+                    f"{acct_part}-{rest_part.replace('.', '-')}"
+                )
+            finally:
+                g_client.close()
+            await asyncio.sleep(5)
+            post_agent = await mirror.fetch_account_snapshot(
+                agent_id_str,
+                expected_tokens=(settings.whbar_token_id, settings.sauce_token_id),
+                now_utc=clock.now_utc(),
+            )
+            post_guard = await mirror.fetch_account_snapshot(
+                guardian_id_str,
+                expected_tokens=(settings.whbar_token_id, settings.sauce_token_id),
+                now_utc=clock.now_utc(),
+            )
+            print(
+                f"  -> Post-refill balances — Agent Float: {post_agent.hbar_tinybars / 1e8:.2f} "
+                f"HBAR | Guardian Vault: {post_guard.hbar_tinybars / 1e8:.2f} HBAR"
+            )
         else:
-            print("  -> Agent balance already at or below Tier-1 operational float target.")
+            print("  -> Agent balance already within target Tier-1 operational float.")
     finally:
         client.close()
 

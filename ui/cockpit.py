@@ -442,8 +442,22 @@ def main() -> None:
             regime=sig.get("regime"),
         )
         impact_bps = int(dec.get("estimated_price_impact_bps") or 0)
-        impact_str = "< 1 bp" if impact_bps == 0 else f"{impact_bps} bps"
+        curve_bps = max(0, impact_bps - 30)
+        curve_str = "< 1 bp" if curve_bps == 0 else f"{curve_bps} bps"
+        exec_cost_str = f"`{impact_bps} bps` _(30 bps V1 fee + {curve_str} curve)_"
         exp_out = int(dec.get("expected_amount_out_base_units") or 0)
+        slip_over_cap = int(prop["max_slippage_bps"]) > int(mandate["max_slippage_bps"])
+        prop_header = (
+            f"**Operator-Requested Order:** `{prop['action']}` "
+            f"`{_fmt_hbar(prop['amount_in_base_units'])}` "
+            f"(requested `{prop['max_slippage_bps']} bps` · strategist rec `≤ 100 bps`)"
+            if slip_over_cap
+            else (
+                f"**ADK Strategist Proposal:** `{prop['action']}` "
+                f"`{_fmt_hbar(prop['amount_in_base_units'])}` "
+                f"(max `{prop['max_slippage_bps']} bps`)"
+            )
+        )
         with st.container(border=True):
             st.info(
                 f"**Latest Cycle `{rec['cycle_id']}`** · {_verdict_badge(dec['verdict'])} · "
@@ -462,12 +476,10 @@ def main() -> None:
                 f"{x402_tx_line}"
             )
             dc[1].markdown(
-                f"**ADK Strategist Proposal:** `{prop['action']}` "
-                f"`{_fmt_hbar(prop['amount_in_base_units'])}` "
-                f"(max `{prop['max_slippage_bps']} bps`)  \n"
+                f"{prop_header}  \n"
                 f"**Expected / Min Out:** `{_fmt_sauce(exp_out)}` / "
                 f"`{_fmt_sauce(dec['min_amount_out_base_units'])}`  \n"
-                f"**Computed Price Impact:** `{impact_str}` _(incl. 30 bps V1 LP fee)_  \n"
+                f"**Execution Cost:** {exec_cost_str}  \n"
                 f"**Thesis:** *{prop['thesis']}*"
             )
             if rec.get("swap_result"):
