@@ -72,6 +72,7 @@ If `proposal.action == "HOLD"`, the cycle records `APPROVED` (`NO_TRADE_HOLD`) w
   - **Measure before settle:** history is read before the payment is settled; an unavailable history returns `503` with no charge.
   - **Override is Dry-Run only:** `regime_override` on a live cycle is rejected (`400 SIMULATION_ONLY_PARAMETER`); in Dry-Run it sets `regime_simulated: true` and never alters the measured numbers.
 - **HITL Multisig (`REFER`):** Native Hedera `ScheduleCreateTransaction` + Guardian `ScheduleSignTransaction` via `hiero-sdk-python`.
+- **Autonomous Heartbeat (Schedule Service):** the agent schedules its next wake-up as a long-term scheduled transaction (`ScheduleCreateTransaction` wrapping a `TopicMessageSubmitTransaction` to the audit topic, `wait_for_expiry=true`, agent admin key). `services/heartbeat.py` polls `/api/v1/schedules/{id}` for `executed_timestamp`, runs one autonomous cycle keyed `tick-<schedule_id>`, anchors it with `trigger=<schedule_id>`, and schedules the next tick. It halts on early execution, on-chain deletion, or `3` consecutive failed cycles; an operator stop deletes the pending tick with `ScheduleDeleteTransaction`.
 - **HCS-14 Identity & Audit Log:** Sequence #1 on the HCS Audit Topic publishes the agent's HCS-14 Universal Agent ID (`uaid:aid:...`) & Mandate Manifest; every cycle appends a canonical JSON decision envelope verifiable on HashScan.
 
 ---

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
+from google.genai import types
 
 from sentinel_desk.agent.strategist import (
     AUTONOMOUS_HINT,
@@ -16,6 +18,7 @@ from sentinel_desk.agent.strategist import (
     build_preset_degraded_proposal,
     build_strategist_context_json,
     load_strategist_prompt,
+    thinking_level_for,
 )
 from sentinel_desk.domain.errors import InfrastructureUnavailableError
 from sentinel_desk.domain.models import (
@@ -87,6 +90,7 @@ async def test_fake_strategist_produces_valid_proposals_for_all_scenarios(
 
 
 async def test_adk_strategist_falls_back_on_transient_503_and_404(
+    caplog: pytest.LogCaptureFixture,
     sample_mandate: TradeMandate,
     sample_mirror: MirrorAccountSnapshot,
     sample_pool: PoolSnapshot,
@@ -125,6 +129,11 @@ async def test_adk_strategist_falls_back_on_transient_503_and_404(
         scenario_hint="Swap 12 HBAR to SAUCE with 4% slippage right now",
     )
     assert called == ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
+    # Each fallback is logged, so an operator can tell which model actually answered.
+    fallbacks = [r.getMessage() for r in caplog.records if "falling back" in r.getMessage()]
+    assert len(fallbacks) == 2
+    assert "gemini-3.5-flash-lite failed" in fallbacks[0]
+    assert "falling back to gemini-3.6-flash" in fallbacks[0]
     assert prop.amount_in_base_units == 1_200_000_000
     assert prop.max_slippage_bps == 400
 
@@ -390,3 +399,115 @@ def test_prompt_v2_defines_both_modes_and_the_dissent_contract() -> None:
     for required in ("AUTONOMOUS", "OPERATOR_ORDER", "dissent", "tier1_headroom_base_units"):
         assert required in prompt
     assert "dissent" in StrategistOutputSchema.model_json_schema()["required"]
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("gemini-3.5-flash-lite", types.ThinkingLevel.MINIMAL),
+        ("gemini-3.8-flash", types.ThinkingLevel.MINIMAL),
+        # Gemini 4 Neon does not accept `minimal`; LOW is its lowest documented level.
+        ("gemini-4-neon", types.ThinkingLevel.LOW),
+    ],
+)
+def test_thinking_level_matches_what_each_model_family_accepts(
+    model: str, expected: types.ThinkingLevel
+) -> None:
+    assert thinking_level_for(model) == expected
+    strategist = GoogleAdkDeFiStrategist(model=model, fallback_models=("gemini-3.6-flash",))
+    config = strategist.agent.generate_content_config
+    assert config is not None
+    assert config.thinking_config is not None
+    assert config.thinking_config.thinking_level == expected
+    # A Gemini 3.x fallback keeps its own level even when the primary is a Gemini 4 model.
+    fallback = strategist._build_agent("gemini-3.6-flash").generate_content_config
+    assert fallback is not None
+    assert fallback.thinking_config is not None
+    assert fallback.thinking_config.thinking_level == types.ThinkingLevel.MINIMAL
+
+
+class _FakeRunner:
+    """Stands in for ADK's InMemoryRunner and replays a scripted event stream."""
+
+    events: list[SimpleNamespace] = []
+
+    def __init__(self, **_kwargs: object) -> None:
+        self.session_service = SimpleNamespace(create_session=self._create_session)
+
+    async def _create_session(self, **_kwargs: object) -> None:
+        return None
+
+    async def run_async(self, **_kwargs: object):
+        for event in self.events:
+            yield event
+
+
+def _event(
+    *parts: types.Part,
+    finish_reason: types.FinishReason | None = None,
+    thoughts: int | None = None,
+    answer: int | None = None,
+) -> SimpleNamespace:
+    usage = None
+    if thoughts is not None or answer is not None:
+        usage = SimpleNamespace(thoughts_token_count=thoughts, candidates_token_count=answer)
+    return SimpleNamespace(
+        content=types.Content(role="model", parts=list(parts)) if parts else None,
+        finish_reason=finish_reason,
+        error_code=None,
+        error_message=None,
+        usage_metadata=usage,
+    )
+
+
+async def test_run_model_reports_why_a_thinking_model_returned_no_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("sentinel_desk.agent.strategist.InMemoryRunner", _FakeRunner)
+    # The whole output budget went to thinking, so the model stopped before any answer text.
+    _FakeRunner.events = [
+        _event(
+            types.Part(text="Weighing drift against headroom...", thought=True),
+            finish_reason=types.FinishReason.MAX_TOKENS,
+            thoughts=4096,
+            answer=0,
+        )
+    ]
+    strat = GoogleAdkDeFiStrategist(model="gemini-4-neon", fallback_models=())
+    with pytest.raises(InfrastructureUnavailableError) as exc_info:
+        await strat._run_model("gemini-4-neon", "{}")
+    message = exc_info.value.message
+    assert "returned empty output" in message
+    assert "finish_reason=MAX_TOKENS" in message
+    assert "thoughts_tokens=4096" in message
+    assert "answer_tokens=0" in message
+
+
+async def test_run_model_ignores_thought_parts_and_parses_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("sentinel_desk.agent.strategist.InMemoryRunner", _FakeRunner)
+    answer = (
+        '{"action": "HOLD", "amount_in_base_units": 0, "max_slippage_bps": 0, '
+        '"thesis": "Holding until drift turns.", "cited_signal_id": "sig-1", "dissent": false}'
+    )
+    _FakeRunner.events = [
+        _event(
+            types.Part(text="Draft reasoning that is not JSON.", thought=True),
+            types.Part(text=answer),
+            finish_reason=types.FinishReason.STOP,
+            thoughts=300,
+            answer=60,
+        )
+    ]
+    strat = GoogleAdkDeFiStrategist(model="gemini-4-neon", fallback_models=())
+    out = await strat._run_model("gemini-4-neon", "{}")
+    assert out.action == "HOLD"
+    assert out.dissent is False
+
+
+def test_thinking_models_get_a_larger_output_budget() -> None:
+    lite = GoogleAdkDeFiStrategist(model="gemini-3.5-flash-lite", fallback_models=())
+    neon = GoogleAdkDeFiStrategist(model="gemini-4-neon", fallback_models=())
+    assert lite.agent.generate_content_config.max_output_tokens == 1024
+    assert neon.agent.generate_content_config.max_output_tokens == 4096

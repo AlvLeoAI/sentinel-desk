@@ -50,3 +50,9 @@ def test_mock_mode_boots_cleanly_and_builds_mandate() -> None:
     assert m1.allowed_pairs[0].token_out == "0.0.1183558"
     assert sha256_digest(m1) == sha256_digest(m2)
     assert "uaid:aid:sentinel-desk" in settings.agent_uaid()
+
+
+def test_default_strategist_model_and_deadline() -> None:
+    settings = SentinelSettings()
+    assert settings.gemini_model == "gemini-4-neon"
+    assert settings.llm_timeout_seconds == 30.0

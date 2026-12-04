@@ -14,6 +14,7 @@ from hiero_sdk_python import (
 )
 
 from sentinel_desk.adapters.hedera.hcs_anchor import build_testnet_client
+from sentinel_desk.adapters.hedera.receipts import require_success
 from sentinel_desk.adapters.hedera.saucerswap import SaucerSwapV1SwapClient
 from sentinel_desk.domain.errors import (
     InfrastructureUnavailableError,
@@ -109,6 +110,7 @@ class LiveHederaDeFiExecutionAdapter:
                 .set_schedule_memo(memo[:100])
             )
             receipt = sched_tx.execute(client)
+            require_success(receipt.status, "the Guardian ScheduleCreate")
             schedule_id = str(receipt.schedule_id)
             tx_id = str(receipt.transaction_id)
             return ScheduleProposalResult(
@@ -139,6 +141,8 @@ class LiveHederaDeFiExecutionAdapter:
                 memo=memo,
                 now_utc=now_utc,
             )
+        except InfrastructureUnavailableError:
+            raise
         except Exception as exc:
             raise InfrastructureUnavailableError(
                 f"Failed to submit Hedera ScheduleCreate for cycle {cycle_id}: {exc}",
@@ -159,6 +163,8 @@ class LiveHederaDeFiExecutionAdapter:
         try:
             tx = ScheduleSignTransaction(schedule_id=ScheduleId.from_string(schedule_id))
             receipt = tx.execute(client)
+            # A rejected signature must never be recorded as executed: the swap follows it.
+            require_success(receipt.status, f"ScheduleSign for {schedule_id}")
             tx_id = str(receipt.transaction_id)
             return ScheduleSignResult(
                 schedule_id=schedule_id,
@@ -189,7 +195,7 @@ class LiveHederaDeFiExecutionAdapter:
                 schedule_id=schedule_id,
                 now_utc=now_utc,
             )
-        except ScheduleApprovalError:
+        except (ScheduleApprovalError, InfrastructureUnavailableError):
             raise
         except Exception as exc:
             raise InfrastructureUnavailableError(

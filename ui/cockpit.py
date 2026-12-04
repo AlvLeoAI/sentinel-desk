@@ -51,6 +51,17 @@ def _fmt_vol(sig: dict[str, Any]) -> str:
     return f"{base} over {window / 3600:.0f}h · {int(sig.get('sample_count') or 0)} pool updates"
 
 
+def _fmt_price_path(sig: dict[str, Any]) -> str:
+    """Range, net drift, and largest single move behind the regime, when the signal has them."""
+    if not int(sig.get("window_seconds") or 0):
+        return ""
+    return (
+        f"**Price Path:** range `{int(sig.get('price_range_bps') or 0)} bps` · "
+        f"drift `{int(sig.get('net_drift_bps') or 0):+d} bps` · "
+        f"max move `{int(sig.get('max_move_bps') or 0)} bps`  \n"
+    )
+
+
 def _sim_tag(sig: dict[str, Any]) -> str:
     return " *(simulated)*" if sig.get("regime_simulated") else ""
 
@@ -263,6 +274,80 @@ def _run_cycle_action(
             "friendly": _friendly_error_message(code, result),
             "raw": result,
         }
+
+
+def _fmt_iso_utc(iso: str | None) -> str:
+    if not iso:
+        return "—"
+    try:
+        return datetime.fromisoformat(iso).astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+    except ValueError:
+        return iso
+
+
+def _render_heartbeat_panel() -> None:
+    """Status and operator controls for the heartbeat scheduled on Hedera."""
+    try:
+        hb = _api_get("/api/v1/heartbeat")
+    except Exception:
+        return  # older API without the heartbeat endpoint
+
+    st.divider()
+    state = "🟢 Running" if hb["running"] else "⚪ Stopped"
+    st.subheader(f"🫀 Autonomous Heartbeat — Hedera Schedule Service ({state})")
+    st.caption(
+        "The agent schedules its own next wake-up on Hedera as a long-term scheduled transaction "
+        "(`wait_for_expiry`). When that tick executes on-chain, one autonomous cycle runs with "
+        "no operator order and full `R1–R7` guardrails, then the next tick is scheduled."
+    )
+    cols = st.columns(3)
+    pending = hb.get("pending_tick")
+    if pending:
+        cols[0].markdown(
+            f"**Next Tick:** `#{pending['tick_number']}` at "
+            f"`{_fmt_iso_utc(pending['execute_at'])}`  \n"
+            f"**Schedule:** [`{pending['schedule_id']}`]({pending['hashscan_url']}) (`PENDING`)"
+        )
+    else:
+        cols[0].markdown("**Next Tick:** none scheduled")
+    last = hb.get("last_tick")
+    cols[1].markdown(
+        f"**Ticks Fired:** `{hb['ticks_fired']}` "
+        f"(today `{hb['ticks_fired_today']}` / `{hb['max_ticks_per_day']}`)  \n"
+        f"**Cadence:** every `{hb['interval_seconds'] // 60} min`  \n"
+        + (
+            f"**Last Tick:** [`#{last['tick_number']}`]({last['hashscan_url']}) → "
+            f"`{hb.get('last_outcome') or 'cycle failed'}`"
+            if last
+            else "**Last Tick:** —"
+        )
+    )
+    if hb.get("stopped_reason") and not hb["running"]:
+        cols[2].markdown(f"**Stopped:** {hb['stopped_reason']}")
+    if hb.get("last_error"):
+        cols[2].warning(f"Last error: {hb['last_error']}")
+
+    with st.form("heartbeat_form", clear_on_submit=False):
+        fc1, fc2, fc3 = st.columns([3, 1.5, 1.5])
+        hb_pin = fc1.text_input(
+            "Operator PIN (arming the heartbeat lets live cycles run with no click)",
+            value="",
+            type="password",
+            key="heartbeat_pin",
+        )
+        arm = fc2.form_submit_button(
+            "Arm Heartbeat", use_container_width=True, disabled=hb["running"]
+        )
+        stop = fc3.form_submit_button(
+            "Stop & Delete Tick", use_container_width=True, disabled=not hb["running"]
+        )
+        if arm or stop:
+            action = "start" if arm else "stop"
+            code, body = _api_post(f"/api/v1/heartbeat/{action}", {"operator_pin": hb_pin})
+            if code == 200:
+                st.rerun()
+            else:
+                st.error(_friendly_error_message(code, body))
 
 
 def _link_pill(icon: str, label: str, entity_id: str, url: str) -> str:
@@ -508,6 +593,11 @@ def main() -> None:
         exec_cost_str = f"`{impact_bps} bps` _(30 bps V1 fee + {curve_str} curve)_"
         exp_out = int(dec.get("expected_amount_out_base_units") or 0)
         slip_over_cap = int(prop["max_slippage_bps"]) > int(mandate["max_slippage_bps"])
+        # A HOLD proposes no trade, so it has no quote, no cost, and nothing to settle.
+        is_hold = prop["action"] == "HOLD"
+        verdict_label = "⏸️ `HOLD` (no trade)" if is_hold else _verdict_badge(dec["verdict"])
+        if is_hold:
+            rule_summary = "Strategist proposed no trade; 0 HBAR at risk"
         prop_header = (
             f"**Operator-Requested Order:** `{prop['action']}` "
             f"`{_fmt_hbar(prop['amount_in_base_units'])}` "
@@ -521,13 +611,16 @@ def main() -> None:
         )
         if llm_degraded:
             thesis_label = "**Strategist Status (Degraded Fallback):**"
+        elif prop.get("strategist_dissent") and is_hold:
+            # Nothing to escalate: the order could not be placed, so the desk holds.
+            thesis_label = "**⚠️ Strategist Dissent (order not placed):**"
         elif prop.get("strategist_dissent"):
             thesis_label = "**⚠️ Strategist Dissent (escalated to Guardian):**"
         else:
             thesis_label = "**Thesis:**"
         with st.container(border=True):
             st.info(
-                f"**Latest Cycle `{rec['cycle_id']}`** · {_verdict_badge(dec['verdict'])} · "
+                f"**Latest Cycle `{rec['cycle_id']}`** · {verdict_label} · "
                 f"State: `{rec['state']}` · {rule_summary}{sim_tag}"
             )
             if llm_degraded:
@@ -544,17 +637,29 @@ def main() -> None:
             dc[0].markdown(
                 f"**Self-Hosted x402 Signal:** `{sig['regime']}`{_sim_tag(sig)}  \n"
                 f"**Realized Volatility:** {_fmt_vol(sig)}  \n"
+                f"{_fmt_price_path(sig)}"
                 f"**Paid:** `{_fmt_hbar(sig['payment_amount_tinybars'])}`  \n"
                 f"{x402_tx_line}"
             )
-            dc[1].markdown(
-                f"{prop_header}  \n"
-                f"**Expected / Min Out:** `{_fmt_sauce(exp_out)}` / "
-                f"`{_fmt_sauce(dec['min_amount_out_base_units'])}`  \n"
-                f"**Execution Cost:** {exec_cost_str}  \n"
-                f"{thesis_label} *{prop['thesis']}*"
-            )
-            if rec.get("swap_result"):
+            if is_hold:
+                dc[1].markdown(
+                    "**ADK Strategist Decision:** `HOLD` (no trade this cycle)  \n"
+                    f"{thesis_label} *{prop['thesis']}*"
+                )
+            else:
+                dc[1].markdown(
+                    f"{prop_header}  \n"
+                    f"**Expected / Min Out:** `{_fmt_sauce(exp_out)}` / "
+                    f"`{_fmt_sauce(dec['min_amount_out_base_units'])}`  \n"
+                    f"**Execution Cost:** {exec_cost_str}  \n"
+                    f"{thesis_label} *{prop['thesis']}*"
+                )
+            if is_hold:
+                dc[2].markdown(
+                    "**No Trade This Cycle:** `0 HBAR moved`  \n"
+                    "The strategist chose to hold, so there is nothing to quote or settle."
+                )
+            elif rec.get("swap_result"):
                 swap = rec["swap_result"]
                 dc[2].markdown(
                     f"**SaucerSwap V1 Execution:** `{swap['status']}`  \n"
@@ -708,6 +813,7 @@ def main() -> None:
         d["record"] for d in dry_run_cycles if d["record"]["decision"]["verdict"] == "REFER"
     ]
     total_pending = len(pending_live) + len(pending_sim)
+    _render_heartbeat_panel()
     st.divider()
     st.subheader(f"🔐 Guardian HITL Approval Queue ({total_pending} Pending)")
     if total_pending == 0:

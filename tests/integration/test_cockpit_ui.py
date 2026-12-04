@@ -159,6 +159,20 @@ def test_cockpit_ui_autonomous_cycle_and_strategist_dissent_escalation(tmp_path:
         assert "APPROVED" in page_text(at)
         assert "Strategist Dissent" not in page_text(at)
 
+        # The measured price path behind the regime is visible, not only the volatility figure.
+        assert "**Price Path:** range" in page_text(at)
+        assert "drift `" in page_text(at)
+
+        # A HOLD shows no quote, no execution cost, and no "swap ready" claim.
+        at.text_input[0].set_value("hold")
+        next(b for b in at.button if b.label == "Run Instruction").click().run()
+        assert not at.exception
+        hold_text = page_text(at)
+        assert "`HOLD` (no trade)" in hold_text
+        assert "No Trade This Cycle" in hold_text
+        assert "Simulated Swap Ready" not in hold_text
+        assert "Execution Cost" not in hold_text
+
         # 2. An operator order the strategist dissents from is escalated to the Guardian.
         at.text_input[0].set_value("dissent_order")
         next(b for b in at.button if b.label == "Run Instruction").click().run()
@@ -167,3 +181,51 @@ def test_cockpit_ui_autonomous_cycle_and_strategist_dissent_escalation(tmp_path:
         assert "REFER" in text
         assert "strategist dissented from the operator order" in text
         assert "Strategist Dissent (escalated to Guardian)" in text
+
+        # 3. An order that cannot be placed at all holds; nothing is escalated.
+        at.text_input[0].set_value("dissent_hold")
+        next(b for b in at.button if b.label == "Run Instruction").click().run()
+        assert not at.exception
+        refused = page_text(at)
+        assert "Strategist Dissent (order not placed)" in refused
+        assert "escalated to Guardian" not in refused
+        assert "No Trade This Cycle" in refused
+
+
+def test_cockpit_ui_heartbeat_panel_arms_and_stops_with_operator_pin(tmp_path: Path) -> None:
+    settings = SentinelSettings(
+        hedera_network="mock",
+        llm_mode="fake",
+        db_path=str(tmp_path / "ui_heartbeat.sqlite3"),
+        signal_oracle_url="http://testserver/x402/signal",
+        demo_live_pin="operator-pin",
+        heartbeat_interval_seconds=900,
+    )
+    with TestClient(create_app(settings=settings)) as client:
+        get_fn, post_fn = _patch_httpx_to_testclient(client)
+        with patch("httpx.get", side_effect=get_fn), patch("httpx.post", side_effect=post_fn):
+            at = AppTest.from_file(COCKPIT_PATH, default_timeout=15)
+            at.run()
+            assert not at.exception
+            assert any("Autonomous Heartbeat" in s.value and "Stopped" in s.value
+                       for s in at.subheader)
+
+            def click(label: str, pin: str) -> None:
+                at.text_input(key="heartbeat_pin").set_value(pin)
+                next(b for b in at.button if b.label == label).click().run()
+                assert not at.exception
+
+            # A wrong PIN arms nothing.
+            click("Arm Heartbeat", "wrong")
+            assert client.get("/api/v1/heartbeat").json()["running"] is False
+            assert any("Operator PIN required" in e.value for e in at.error)
+
+            click("Arm Heartbeat", "operator-pin")
+            assert client.get("/api/v1/heartbeat").json()["running"] is True
+            assert any("Running" in s.value for s in at.subheader)
+            assert any("**Next Tick:** `#1`" in m.value for m in at.markdown)
+
+            click("Stop & Delete Tick", "operator-pin")
+            status = client.get("/api/v1/heartbeat").json()
+            assert status["running"] is False
+            assert status["pending_tick"] is None

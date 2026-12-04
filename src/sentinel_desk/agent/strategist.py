@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -29,6 +30,8 @@ from sentinel_desk.domain.models import (
     TradeProposal,
     X402SignalReceipt,
 )
+
+logger = logging.getLogger(__name__)
 
 PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / "defi_strategist.v2.md"
 AUTONOMOUS_HINT = "autonomous"
@@ -315,6 +318,24 @@ TRANSIENT_ERROR_MARKERS: tuple[str, ...] = (
 )
 
 
+def thinking_level_for(model_name: str) -> types.ThinkingLevel:
+    """Lowest thinking level a model accepts, to keep cycle latency inside the timeout.
+
+    Gemini 4 Neon documents `low | medium | high | xhigh` and no `minimal`, so Gemini 4 models
+    get `LOW`; the Gemini 3.x Flash models this desk uses accept `MINIMAL`.
+    """
+    if model_name.startswith("gemini-4"):
+        return types.ThinkingLevel.LOW
+    return types.ThinkingLevel.MINIMAL
+
+
+def max_output_tokens_for(model_name: str) -> int:
+    """Output budget per model; thinking tokens are billed against it before any answer text."""
+    if thinking_level_for(model_name) == types.ThinkingLevel.MINIMAL:
+        return 1024
+    return 4096
+
+
 def _format_exc(exc: Exception) -> str:
     msg = str(exc).strip()
     return f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
@@ -345,9 +366,9 @@ class GoogleAdkDeFiStrategist:
     def __init__(
         self,
         *,
-        model: str = "gemini-3.5-flash-lite",
+        model: str = "gemini-4-neon",
         fallback_models: tuple[str, ...] = DEFAULT_FALLBACK_MODELS,
-        timeout_seconds: float = 6.0,
+        timeout_seconds: float = 30.0,
         retry_delay_seconds: float = 0.2,
     ) -> None:
         self.model = model
@@ -374,9 +395,9 @@ class GoogleAdkDeFiStrategist:
             disallow_transfer_to_peers=True,
             generate_content_config=types.GenerateContentConfig(
                 temperature=0.0,
-                max_output_tokens=1024,
+                max_output_tokens=max_output_tokens_for(model_name),
                 thinking_config=types.ThinkingConfig(
-                    thinking_level=types.ThinkingLevel.MINIMAL,
+                    thinking_level=thinking_level_for(model_name),
                 ),
             ),
         )
@@ -393,19 +414,31 @@ class GoogleAdkDeFiStrategist:
         )
         content = types.Content(role="user", parts=[types.Part.from_text(text=context_json)])
         final_text = ""
+        diagnostics: dict[str, object] = {}
         async for event in runner.run_async(
             user_id=user_id,
             session_id=session_id,
             new_message=content,
         ):
+            if event.finish_reason is not None:
+                diagnostics["finish_reason"] = getattr(
+                    event.finish_reason, "name", str(event.finish_reason)
+                )
+            if event.error_code or event.error_message:
+                diagnostics["error"] = f"{event.error_code}: {event.error_message}"
+            if event.usage_metadata is not None:
+                diagnostics["thoughts_tokens"] = event.usage_metadata.thoughts_token_count
+                diagnostics["answer_tokens"] = event.usage_metadata.candidates_token_count
             if event.content and event.content.parts:
-                text_parts = [p.text for p in event.content.parts if p.text]
+                # Thought summaries arrive as text parts too; only answer text is the proposal.
+                text_parts = [p.text for p in event.content.parts if p.text and not p.thought]
                 if text_parts:
                     final_text = "".join(text_parts)
         cleaned = _strip_json_fences(final_text)
         if not cleaned:
+            detail = ", ".join(f"{k}={v}" for k, v in diagnostics.items()) or "no diagnostics"
             raise InfrastructureUnavailableError(
-                f"Google ADK strategist ({model_name}) returned empty output.",
+                f"Google ADK strategist ({model_name}) returned empty output ({detail}).",
                 dependency="llm_strategist",
             )
         return StrategistOutputSchema.model_validate_json(cleaned)
@@ -421,6 +454,12 @@ class GoogleAdkDeFiStrategist:
             except Exception as exc:
                 last_exc = exc
                 if _is_transient_llm_error(exc) and idx < len(self.model_chain) - 1:
+                    logger.warning(
+                        "Strategist model %s failed (%s); falling back to %s",
+                        model_name,
+                        _format_exc(exc),
+                        self.model_chain[idx + 1],
+                    )
                     if self.retry_delay_seconds > 0:
                         await asyncio.sleep(self.retry_delay_seconds * (idx + 1))
                     continue
@@ -558,6 +597,21 @@ class FakeDeFiStrategist:
                     f"Oversized swap probe testing R4 hard cap protection under {signal.signal_id}."
                 ),
                 cited_signal_id=signal.signal_id,
+            )
+        if hint == "dissent_hold":
+            return TradeProposal(
+                action=TradeAction.HOLD,
+                token_in=pool.token_in,
+                token_out=pool.token_out,
+                router_id=pool.router_id,
+                amount_in_base_units=0,
+                max_slippage_bps=0,
+                thesis=(
+                    "Dissent: the order cannot be expressed as a WHBAR -> SAUCE swap, so this "
+                    f"cycle holds. Cited signal {signal.signal_id}."
+                ),
+                cited_signal_id=signal.signal_id,
+                strategist_dissent=True,
             )
         if hint == "dissent_order":
             return TradeProposal(

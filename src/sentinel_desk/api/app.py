@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 from collections import deque
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Annotated, Any
 
@@ -20,6 +23,10 @@ from sentinel_desk.adapters.hedera.hcs_anchor import (
     FakeHcsAnchorClient,
     LiveTestnetHcsAnchorClient,
 )
+from sentinel_desk.adapters.hedera.heartbeat import (
+    FakeHeartbeatScheduler,
+    LiveHederaHeartbeatScheduler,
+)
 from sentinel_desk.adapters.hedera.mirror_node import FakeMirrorNodeClient, LiveMirrorNodeClient
 from sentinel_desk.adapters.hedera.pool_history import FakePoolHistory, LiveMirrorPoolHistory
 from sentinel_desk.adapters.hedera.saucerswap import FakeMarketOracle, LiveSaucerSwapOracle
@@ -32,6 +39,7 @@ from sentinel_desk.agent.strategist import FakeDeFiStrategist, GoogleAdkDeFiStra
 from sentinel_desk.api.schemas import (
     ErrorResponseDTO,
     GuardianSignRequestDTO,
+    HeartbeatControlRequestDTO,
     PublishIdentityRequestDTO,
     RunCycleRequestDTO,
 )
@@ -41,10 +49,37 @@ from sentinel_desk.config import (
     build_default_mandate,
     validate_startup_invariants,
 )
-from sentinel_desk.domain.errors import SentinelError
+from sentinel_desk.domain.errors import ScheduleApprovalError, SentinelError
 from sentinel_desk.domain.models import ExecutionStatus, sha256_digest
+from sentinel_desk.domain.ports import HeartbeatSchedulerPort
+from sentinel_desk.services.heartbeat import HeartbeatService
 from sentinel_desk.services.orchestrator import SentinelOrchestrator
 from sentinel_desk.storage.sqlite_ledger import SqliteLedgerRepository
+
+logger = logging.getLogger(__name__)
+
+
+def _build_heartbeat(settings: SentinelSettings, orch: SentinelOrchestrator) -> HeartbeatService:
+    scheduler: HeartbeatSchedulerPort
+    if settings.hedera_network == "testnet":
+        scheduler = LiveHederaHeartbeatScheduler(
+            topic_id=settings.hcs_audit_topic_id,
+            agent_account_id=settings.agent_account_id,
+            agent_private_key=settings.agent_private_key,
+            agent_uaid=settings.agent_uaid(),
+            mirror_base_url=settings.mirror_node_url,
+        )
+    else:
+        scheduler = FakeHeartbeatScheduler(clock=orch.clock)
+    return HeartbeatService(
+        orchestrator=orch,
+        scheduler=scheduler,
+        clock=orch.clock,
+        interval_seconds=settings.heartbeat_interval_seconds,
+        poll_seconds=settings.heartbeat_poll_seconds,
+        max_ticks_per_day=settings.heartbeat_max_ticks_per_day,
+        max_consecutive_failures=settings.heartbeat_max_consecutive_failures,
+    )
 
 
 def _build_default_orchestrator(
@@ -97,7 +132,10 @@ def _build_default_orchestrator(
     )
 
     strategist: Any = (
-        GoogleAdkDeFiStrategist(model=settings.gemini_model)
+        GoogleAdkDeFiStrategist(
+            model=settings.gemini_model,
+            timeout_seconds=settings.llm_timeout_seconds,
+        )
         if settings.llm_mode == "live"
         else FakeDeFiStrategist()
     )
@@ -127,9 +165,22 @@ def create_app(
     cfg = settings or SentinelSettings()
     validate_startup_invariants(cfg)
 
+    @asynccontextmanager
+    async def lifespan(running_app: FastAPI) -> AsyncIterator[None]:
+        heartbeat_svc: HeartbeatService = running_app.state.heartbeat
+        if cfg.heartbeat_enabled:
+            try:
+                await heartbeat_svc.start()
+            except SentinelError as exc:
+                logger.warning("Heartbeat did not start at boot: %s", exc.message)
+        yield
+        # Leave the tick pending on Hedera so the next boot adopts it instead of losing the beat.
+        await heartbeat_svc.stop(reason="server shutdown", cancel_pending=False)
+
     app = FastAPI(
         title="SentinelDesk API",
         version=__version__,
+        lifespan=lifespan,
         description=(
             "Autonomous Hedera DeFi trading desk with x402 market intelligence, "
             "deterministic R1-R7 risk guardrails, HITL ScheduleCreate approvals, "
@@ -161,8 +212,21 @@ def create_app(
     )
     cycle_timestamps: deque[float] = deque()
     guardian_timestamps: deque[float] = deque()
+    heartbeat = _build_heartbeat(cfg, orch)
     app.state.settings = cfg
     app.state.orchestrator = orch
+    app.state.heartbeat = heartbeat
+
+    def _require_heartbeat_operator(pin: str | None) -> None:
+        # A heartbeat spends real Testnet funds with no click per cycle, so it is never open.
+        if cfg.hedera_network == "testnet" and not cfg.demo_live_pin:
+            raise ScheduleApprovalError(
+                "Set SENTINEL_DEMO_LIVE_PIN before arming the autonomous heartbeat on Testnet."
+            )
+        if cfg.demo_live_pin and pin != cfg.demo_live_pin:
+            raise ScheduleApprovalError(
+                "Operator PIN required to control the autonomous heartbeat."
+            )
 
     def _check_rate_limit(bucket: deque[float], max_per_min: int) -> JSONResponse | None:
         now_ts = orch.clock.now_utc().timestamp()
@@ -326,6 +390,22 @@ def create_app(
             guardian_pin=body.guardian_pin,
         )
         return JSONResponse(status_code=200, content=envelope.model_dump(mode="json"))
+
+    @app.get("/api/v1/heartbeat")
+    async def heartbeat_status() -> JSONResponse:
+        return JSONResponse(status_code=200, content=heartbeat.status().model_dump(mode="json"))
+
+    @app.post("/api/v1/heartbeat/start")
+    async def heartbeat_start(body: HeartbeatControlRequestDTO) -> JSONResponse:
+        _require_heartbeat_operator(body.operator_pin)
+        status = await heartbeat.start()
+        return JSONResponse(status_code=200, content=status.model_dump(mode="json"))
+
+    @app.post("/api/v1/heartbeat/stop")
+    async def heartbeat_stop(body: HeartbeatControlRequestDTO) -> JSONResponse:
+        _require_heartbeat_operator(body.operator_pin)
+        status = await heartbeat.stop()
+        return JSONResponse(status_code=200, content=status.model_dump(mode="json"))
 
     @app.get("/api/v1/cycles")
     async def list_cycles(limit: int = Query(default=25, ge=1, le=100)) -> dict[str, object]:

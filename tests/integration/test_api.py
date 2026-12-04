@@ -326,3 +326,18 @@ def test_dry_run_preset_degrades_gracefully_on_llm_timeout_while_live_fails_clos
         json={"scenario_hint": "refer_large", "dry_run": False},
     )
     assert live_fail.status_code == 503
+
+
+def test_api_wires_configured_gemini_model_and_timeout_into_the_strategist(
+    tmp_path: Path,
+) -> None:
+    settings = SentinelSettings(
+        hedera_network="mock",
+        llm_mode="live",
+        db_path=str(tmp_path / "api_model.sqlite3"),
+        gemini_model="gemini-4-neon",
+        llm_timeout_seconds=15.0,
+    )
+    strategist = create_app(settings=settings).state.orchestrator.strategist
+    assert strategist.model_chain == ("gemini-4-neon", "gemini-3.6-flash")
+    assert strategist.timeout_seconds == 15.0

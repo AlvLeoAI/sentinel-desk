@@ -96,6 +96,26 @@ class CycleAuditRecord(FrozenModel):
     schedule_sign_result: ScheduleSignResult | None = None
     hcs_anchor: HcsAnchorResult | None = None
     created_at: datetime
+    # Hedera schedule whose on-chain execution triggered this cycle (heartbeat ticks only).
+    trigger_schedule_id: HederaEntityId | None = None
+
+
+class HeartbeatTick(FrozenModel):
+    """A wake-up the agent scheduled for itself on Hedera's Schedule Service."""
+
+    tick_number: int
+    schedule_id: HederaEntityId
+    execute_at: datetime
+    created_at: datetime
+    hashscan_url: str
+
+
+class HeartbeatTickStatus(FrozenModel):
+    """On-chain state of a scheduled tick as reported by the Mirror Node."""
+
+    schedule_id: HederaEntityId
+    executed_at: datetime | None = None
+    deleted: bool = False
 
 
 class ClockPort(Protocol):
@@ -131,6 +151,22 @@ class X402SignalPort(Protocol):
         cycle_id: Identifier,
         now_utc: datetime,
     ) -> X402SignalReceipt: ...
+
+
+class HeartbeatSchedulerPort(Protocol):
+    async def schedule_tick(
+        self,
+        *,
+        tick_number: int,
+        execute_at: datetime,
+        now_utc: datetime,
+    ) -> HeartbeatTick: ...
+
+    async def fetch_tick_status(self, schedule_id: HederaEntityId) -> HeartbeatTickStatus: ...
+
+    async def find_latest_tick(self) -> HeartbeatTick | None: ...
+
+    async def cancel_tick(self, schedule_id: HederaEntityId) -> None: ...
 
 
 class LlmStrategistPort(Protocol):

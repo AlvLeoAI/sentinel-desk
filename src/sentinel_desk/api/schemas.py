@@ -24,6 +24,12 @@ class PublishIdentityRequestDTO(BaseModel):
     operator_pin: str | None = Field(default=None, max_length=128)
 
 
+class HeartbeatControlRequestDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operator_pin: str | None = Field(default=None, max_length=128)
+
+
 class GuardianSignRequestDTO(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

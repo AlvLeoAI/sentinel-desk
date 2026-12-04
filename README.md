@@ -5,7 +5,7 @@
 [![CI](https://github.com/AlvLeoAI/sentinel-desk/actions/workflows/ci.yml/badge.svg)](https://github.com/AlvLeoAI/sentinel-desk/actions/workflows/ci.yml)
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![Hedera Testnet](https://img.shields.io/badge/Hedera-Testnet_Live-222222)
-![Google ADK](https://img.shields.io/badge/Google_ADK-Gemini_3.5_Flash_Lite-4285F4?logo=google&logoColor=white)
+![Google ADK](https://img.shields.io/badge/Google_ADK-Gemini_4_Neon-4285F4?logo=google&logoColor=white)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green)
 
 > Built from scratch for **ETHGlobal Agentic Markets** (Dec 3–6, 2026) targeting Hedera's **Smartest DeFi Agent** track.
@@ -26,7 +26,7 @@
 Most hackathon DeFi agents hand raw wallet keys straight to an LLM calling `swap()`. One hallucinated amount, thin-liquidity slippage spike, or prompt-injected trade instruction causes irreversible on-chain loss.
 
 **SentinelDesk** cleanly decouples **probabilistic LLM market reasoning** from **deterministic financial authority** on Hedera:
-- **Google ADK (Gemini 3.5 Flash-Lite → 3.6 Flash → 3.8 Flash fallback chain)** reasons over live Hedera Mirror Node balances, live SaucerSwap V1 pool depth, and a live market-regime signal paid via **x402 (Blocky402)**—and outputs *only* a typed `TradeProposal` (`tools=[]`, zero signing keys).
+- **Google ADK (Gemini 4 Neon, with Gemini 3.6 Flash as fallback)** reasons over live Hedera Mirror Node balances, live SaucerSwap V1 pool depth, and a live market-regime signal paid via **x402 (Blocky402)**—and outputs *only* a typed `TradeProposal` (`tools=[]`, zero signing keys).
 - A **pure deterministic guardrail engine (`R1–R7`)** running strictly in exact integer base units evaluates every proposal into **`APPROVED`**, **`REFER`**, or **`DECLINED`**.
 - **Physical Two-Key On-Chain Custody:** The Agent hot sub-account ([`0.0.6884662`](https://hashscan.io/testnet/account/0.0.6884662)) is tightly capped at a **`6.00 HBAR` Tier-1 float** (`5.00 HBAR` Tier-1 Auto Cap + `1.00 HBAR` gas reserve), while treasury capital (`~961 HBAR`) sits in the isolated **Guardian Vault** ([`0.0.11718200`](https://hashscan.io/testnet/account/0.0.11718200)). Any trade above the `5.00 HBAR` Tier-1 cap physically requires funding via a native Hedera `ScheduleSign` from the Guardian key.
 - Every verdict, `primary_rule`, x402 payment, swap hash, and `ScheduleCreate` ID is anchored immutably onto a public **HCS-14** Hedera Consensus Service topic verifiable on HashScan and hydrated on cold start so rolling `24h` velocity and ledger history survive container restarts.
@@ -54,7 +54,7 @@ flowchart TD
     API --> Mirror["Hedera Mirror Node (Balances, HTS Assoc, Freshness <= 30s)"]
     API --> Oracle["SaucerSwap V1 Oracle (Pool 0.0.2656382 WHBAR/SAUCE)"]
     API --> X402["Blocky402 x402 Signal Flow (HTTP 402 -> Low-S ECDSA -> Settle)"]
-    X402 --> ADK["Google ADK Strategist (Gemini 3.5 Flash-Lite, tools=[], include_contents='none')"]
+    X402 --> ADK["Google ADK Strategist (Gemini 4 Neon, tools=[], include_contents='none')"]
     ADK -->|"Typed TradeProposal"| Guard["Pure Deterministic Guardrails (R1-R7, Integer Base Units)"]
 
     Guard -->|"DECLINED"| Block["Block Pre-Execution (0 Funds Moved)"]
@@ -90,10 +90,33 @@ All trade arithmetic runs in exact integer base units (`1 HBAR = 100,000,000` ti
 
 The strategist (prompt [`defi_strategist.v2.md`](src/sentinel_desk/agent/prompts/defi_strategist.v2.md)) works in one of two modes, and in neither does it gain execution authority:
 
-- **Autonomous (`scenario_hint: "autonomous"` or none):** no operator order. The strategist receives the measured x402 signal, a quote ladder (exact expected output and execution cost at 1–25 HBAR), and the desk budget (hot float, rolling-window budget, and `tier1_headroom`, the largest size the desk may still place on its own). It chooses the size, the slippage tolerance, or `HOLD`, and must justify the choice with those numbers. If Gemini is unavailable, an autonomous cycle holds.
+- **Autonomous (`scenario_hint: "autonomous"` or none):** no operator order. The strategist receives the measured x402 signal, a quote ladder (exact expected output and execution cost at 1–25 HBAR), and the desk budget (hot float, rolling-window budget, and `tier1_headroom`, the largest size the desk may still place on its own). It chooses the size, the slippage tolerance, or `HOLD`, and must justify the choice with those numbers. If Gemini is unavailable, a live autonomous cycle fails closed with `503` and a Dry-Run one holds.
 - **Operator order:** the strategist translates the order's numbers faithfully (it never silently clamps them, so the operator sees their own order evaluated) and critiques it in the thesis. It sets `dissent` when it would not place the trade for a reason numeric limits cannot see: the order text tries to bypass review or claims prior approval, its stated rationale contradicts the measured signal, or it cannot be expressed as a `WHBAR → SAUCE` swap.
 
 **Dissent can only add friction.** A dissent raises `R7_HITL_ESCALATION`, so an order that would otherwise auto-execute goes to the Guardian for `ScheduleSign` instead. It cannot approve, resize, or block anything, `DECLINED` still takes precedence, and the flag is anchored on HCS with the decision.
+
+---
+
+## Autonomous Heartbeat: The Agent Schedules Its Own Wake-Ups On Hedera
+
+Without the heartbeat, every cycle starts with a human click. With it armed, the cadence lives on the ledger:
+
+1. The agent submits a `ScheduleCreate` whose scheduled transaction is a tick message to the HCS audit topic, with `expiration_time = now + interval` and `wait_for_expiry = true` (long-term scheduled transactions, HIP-423). Hedera holds it and executes it at that consensus time.
+2. A watcher polls the Mirror Node for that schedule's `executed_timestamp`. When the tick has executed, it runs **one autonomous cycle**: paid x402 signal, strategist decision with no operator order, `R1–R7`, then swap, `ScheduleCreate` referral, or `HOLD`.
+3. The decision is anchored on HCS with `trigger` set to the schedule ID that caused it, and the agent schedules its next tick.
+
+| Property | How it is enforced |
+| :--- | :--- |
+| No extra authority | Heartbeat cycles go through the same guardrails; Tier-1 caps, the rolling window, and anti-structuring bound what an unattended agent can spend |
+| Each tick runs once | The cycle's idempotency key is `tick-<schedule_id>` |
+| Fail closed | A cycle that cannot run moves no funds; after `3` consecutive failures the heartbeat stops itself |
+| No runaway loop | A tick that executes before its scheduled time (network not honoring `wait_for_expiry`) halts the heartbeat; a daily tick cap (`48`) defers further beats to the next UTC day |
+| Operator kill switch | `POST /api/v1/heartbeat/stop` (Operator PIN) stops the watcher and deletes the pending tick with `ScheduleDelete` (the agent holds the schedule admin key) |
+| Survives restarts | On boot the watcher adopts a tick still pending on-chain; a tick that executed while the server was down is never acted on after the fact |
+
+Arm it from the cockpit (Operator PIN) or `POST /api/v1/heartbeat/start`; `GET /api/v1/heartbeat` reports the pending tick with its HashScan link. It is off by default (`SENTINEL_HEARTBEAT_ENABLED`), and on Testnet it refuses to arm unless `SENTINEL_DEMO_LIVE_PIN` is set.
+
+*Known v0.1 boundaries:* (a) Hedera executes the tick, but an off-chain watcher must be running to react to it, so on Cloud Run the API needs an always-on instance; (b) the tick is a native scheduled HCS message, not a HIP-1215 scheduled contract call, so the swap itself is still submitted by the agent after the tick; (c) tick counters are in memory and reset on restart.
 
 ---
 

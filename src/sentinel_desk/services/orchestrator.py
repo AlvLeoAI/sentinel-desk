@@ -216,9 +216,14 @@ class SentinelOrchestrator:
         regime_override: MarketRegime | None = None,
         dry_run: bool = False,
         operator_pin: str | None = None,
+        trigger_schedule_id: HederaEntityId | None = None,
+        internally_authorized: bool = False,
     ) -> CycleRunEnvelope:
+        # `internally_authorized` is set only by the in-process heartbeat, which an operator
+        # armed with the PIN; the HTTP route never passes it.
         if (
             not dry_run
+            and not internally_authorized
             and self.settings.demo_live_pin
             and operator_pin != self.settings.demo_live_pin
         ):
@@ -489,6 +494,7 @@ class SentinelOrchestrator:
             "regime": signal.regime.value,
             "rules": [f.rule_id.value for f in decision.findings],
             "dissent": proposal.strategist_dissent,
+            "trigger": trigger_schedule_id,
             "swap_tx": swap_result.tx_hash if swap_result else None,
             "schedule_id": schedule_result.schedule_id if schedule_result else None,
         }
@@ -525,6 +531,7 @@ class SentinelOrchestrator:
             schedule_result=schedule_result,
             hcs_anchor=hcs_res,
             created_at=now_utc,
+            trigger_schedule_id=trigger_schedule_id,
         )
         self.ledger.save_cycle_record(record)
         return CycleRunEnvelope(

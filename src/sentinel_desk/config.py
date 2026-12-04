@@ -62,8 +62,11 @@ class SentinelSettings(BaseSettings):
     # Lookback for measured pool volatility (Mirror Node log ranges must stay under 7 days)
     signal_window_seconds: int = Field(default=86_400, ge=3_600, le=518_400)
 
-    # Google ADK / Gemini (3.5 Flash-Lite primary, 3.6/3.8 Flash fallback chain)
-    gemini_model: str = "gemini-3.5-flash-lite"
+    # Google ADK / Gemini: Gemini 4 Neon primary (paid tier only), 3.6 Flash fallback
+    gemini_model: str = "gemini-4-neon"
+    # Per-model strategist deadline. Neon at LOW thinking measured 11-16 s per call on Testnet
+    # telemetry, so 30 s leaves headroom; primary + fallback still fit the cockpit's 70 s limit.
+    llm_timeout_seconds: float = Field(default=30.0, ge=1.0, le=60.0)
 
     # Persistence & demo controls
     db_path: str = "./data/sentinel_desk.sqlite3"
@@ -73,6 +76,13 @@ class SentinelSettings(BaseSettings):
     max_daily_llm_calls: int = Field(default=150, ge=0, le=10_000)  # 0 = unlimited
     operator_llm_reserve_calls: int = Field(default=50, ge=0, le=1_000)
     cors_allow_origins: str = "http://localhost:8501,http://127.0.0.1:8501"
+
+    # Autonomous heartbeat: live cycles triggered by ticks scheduled on Hedera (opt-in)
+    heartbeat_enabled: bool = False  # True starts the heartbeat at boot; else use the API
+    heartbeat_interval_seconds: int = Field(default=900, ge=60, le=86_400)
+    heartbeat_poll_seconds: float = Field(default=5.0, ge=1.0, le=120.0)
+    heartbeat_max_ticks_per_day: int = Field(default=48, ge=1, le=288)
+    heartbeat_max_consecutive_failures: int = Field(default=3, ge=1, le=20)
 
     # Default mandate parameters (exact integer tinybars & bps; pinned window for stable hash)
     mandate_valid_from: str = DEFAULT_MANDATE_VALID_FROM

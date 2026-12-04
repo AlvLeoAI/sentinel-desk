@@ -37,13 +37,23 @@ SENTINEL_GUARDIAN_PRIVATE_KEY: "0xYOUR_GUARDIAN_ECDSA_KEY"
 SENTINEL_HCS_AUDIT_TOPIC_ID: "0.0.YOUR_HCS_TOPIC_ID"
 SENTINEL_SIGNAL_RECIPIENT_ACCOUNT_ID: "0.0.YOUR_SEPARATE_X402_VENDOR_ID"
 SENTINEL_SIGNAL_ORACLE_URL: "http://127.0.0.1:8080/x402/signal"
-SENTINEL_GEMINI_MODEL: "gemini-3.5-flash-lite"
+SENTINEL_GEMINI_MODEL: "gemini-4-neon"  # paid Gemini API tier only; "gemini-3.6-flash" runs on the free tier
+# SENTINEL_LLM_TIMEOUT_SECONDS: "30"  # per-model strategist deadline (default 30)
 GEMINI_API_KEY: "YOUR_GEMINI_API_KEY"
 SENTINEL_DEMO_GUARDIAN_PIN: "your-unique-guardian-pin"
 SENTINEL_DEMO_LIVE_PIN: "your-unique-live-operator-pin"
 SENTINEL_MAX_CYCLES_PER_MINUTE: "6"
 SENTINEL_MAX_DAILY_LLM_CALLS: "150"
+# Autonomous heartbeat (off by default; arm it from the cockpit or POST /api/v1/heartbeat/start)
+# SENTINEL_HEARTBEAT_ENABLED: "false"          # "true" starts it at boot
+# SENTINEL_HEARTBEAT_INTERVAL_SECONDS: "900"   # 60..86400
+# SENTINEL_HEARTBEAT_MAX_TICKS_PER_DAY: "48"
 ```
+
+> **Heartbeat on Cloud Run:** the watcher is a background task inside the API process. Cloud Run
+> throttles CPU between requests and scales to zero by default, so a running heartbeat needs
+> `--no-cpu-throttling --min-instances=1` on `sentinel-desk-api`. Without them the on-chain ticks
+> still execute on Hedera, but no cycle runs until the next request wakes the instance.
 
 ---
 
