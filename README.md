@@ -222,7 +222,8 @@ In order, each item closes a boundary documented above:
 ---
 
 ## Transparency, Specs & AI Disclosure
-- Architecture & Invariants Spec: [`docs/specs/01-architecture.md`](docs/specs/01-architecture.md)
+- System Design, as built (invariants, evidence, open gaps): [`docs/SYSTEM_DESIGN.md`](docs/SYSTEM_DESIGN.md) · one-page [`PROJECT_WORKSHEET.md`](docs/PROJECT_WORKSHEET.md)
+- Original pre-build spec: [`docs/specs/01-architecture.md`](docs/specs/01-architecture.md)
 - Versioned Strategist Prompt: [`src/sentinel_desk/agent/prompts/defi_strategist.v2.md`](src/sentinel_desk/agent/prompts/defi_strategist.v2.md) (previous: [`v1`](src/sentinel_desk/agent/prompts/defi_strategist.v1.md))
 - AI Tool Disclosure & Human Ownership: [`AI_DISCLOSURE.md`](AI_DISCLOSURE.md)
 - Lean Canvas (working hypotheses): [`docs/lean-canvas.md`](docs/lean-canvas.md)
