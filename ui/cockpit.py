@@ -238,6 +238,9 @@ def _run_cycle_action(
             history: list[dict[str, Any]] = st.session_state.setdefault("dry_run_cycles", [])
             history.insert(0, result)
             del history[20:]
+        else:
+            # Refresh live Mirror balances, 24h spend, and Guardian HITL Queue immediately
+            st.rerun()
     else:
         st.session_state.pop("last_result", None)
         st.session_state["last_error"] = {

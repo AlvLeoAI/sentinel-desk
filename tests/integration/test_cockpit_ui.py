@@ -1,0 +1,127 @@
+"""Headless Streamlit AppTest UI tests for Dry-Run, timeout fallback, PIN gate, and HITL."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from streamlit.testing.v1 import AppTest
+
+from sentinel_desk.agent.strategist import FakeDeFiStrategist
+from sentinel_desk.api.app import create_app
+from sentinel_desk.config import SentinelSettings
+from sentinel_desk.domain.errors import InfrastructureUnavailableError
+
+COCKPIT_PATH = str(Path(__file__).resolve().parents[2] / "ui" / "cockpit.py")
+
+
+def _patch_httpx_to_testclient(client: TestClient) -> tuple[Any, Any]:
+    """Route ui/cockpit.py httpx.get/post calls directly into FastAPI TestClient."""
+
+    def _get(url: str, timeout: float = 20.0) -> Any:
+        _ = timeout
+        path = url.split("127.0.0.1:8000", 1)[-1]
+        return client.get(path)
+
+    def _post(url: str, json: dict[str, Any] | None = None, timeout: float = 70.0) -> Any:
+        _ = timeout
+        path = url.split("127.0.0.1:8000", 1)[-1]
+        return client.post(path, json=json)
+
+    return _get, _post
+
+
+def test_cockpit_ui_timeout_fallback_renders_degraded_warning_and_deterministic_verdict(
+    tmp_path: Path,
+) -> None:
+    settings = SentinelSettings(
+        hedera_network="mock",
+        llm_mode="fake",
+        db_path=str(tmp_path / "ui_fallback.sqlite3"),
+        signal_oracle_url="http://testserver/x402/signal",
+        demo_live_pin="secret-live-pin",
+    )
+    app = create_app(settings=settings)
+    app.state.orchestrator.strategist = FakeDeFiStrategist(
+        fail_with=InfrastructureUnavailableError(
+            "Google ADK strategist (gemini-3.6-flash) failed: TimeoutError",
+            dependency="llm_strategist",
+        )
+    )
+    client = TestClient(app)
+    get_fn, post_fn = _patch_httpx_to_testclient(client)
+
+    with patch("httpx.get", side_effect=get_fn), patch("httpx.post", side_effect=post_fn):
+        at = AppTest.from_file(COCKPIT_PATH, default_timeout=15)
+        at.run()
+        assert not at.exception
+
+        # Click Start-Here Scenario 2 (Tier-2 10 HBAR REFER) in Dry-Run mode
+        btn_s2 = next(b for b in at.button if "Tier-2 10 HBAR" in b.label)
+        btn_s2.click().run()
+        assert not at.exception
+
+        # Amber degraded warning + deterministic REFER verdict + simulated queue card all appear
+        warnings_text = "\n".join(w.value for w in at.warning)
+        assert "Gemini strategist temporarily unavailable" in warnings_text
+        info_text = "\n".join(i.value for i in at.info)
+        assert "REFER" in info_text
+        assert "R7_HITL_ESCALATION" in info_text
+        assert "10.00 HBAR > 5.00 HBAR Tier-1 cap" in info_text
+        # Simulated pending card has disabled Co-Sign button
+        sim_btns = [b for b in at.button if "Co-Sign (Live + PIN)" in b.label]
+        assert len(sim_btns) == 1
+        assert sim_btns[0].disabled is True
+
+
+def test_cockpit_ui_live_pin_gate_clears_stale_result_and_shows_403_banner(
+    tmp_path: Path,
+) -> None:
+    settings = SentinelSettings(
+        hedera_network="mock",
+        llm_mode="fake",
+        db_path=str(tmp_path / "ui_pin.sqlite3"),
+        signal_oracle_url="http://testserver/x402/signal",
+        demo_live_pin="secret-live-pin",
+        demo_guardian_pin="secret-guard-pin",
+    )
+    app = create_app(settings=settings)
+    client = TestClient(app)
+    get_fn, post_fn = _patch_httpx_to_testclient(client)
+
+    with patch("httpx.get", side_effect=get_fn), patch("httpx.post", side_effect=post_fn):
+        at = AppTest.from_file(COCKPIT_PATH, default_timeout=15)
+        at.run()
+        assert not at.exception
+
+        # 1. Run Scenario 1 in Dry-Run first to populate last_result
+        next(b for b in at.button if "Smart-DCA 2 HBAR" in b.label).click().run()
+        assert "last_result" in at.session_state
+
+        # 2. Switch radio to Live Hedera Testnet with empty PIN -> 403 clears stale result!
+        live_opt = next(o for o in at.radio[0].options if o.startswith("⚡"))
+        at.radio[0].set_value(live_opt).run()
+        next(b for b in at.button if "Smart-DCA 2 HBAR" in b.label).click().run()
+        assert not at.exception
+        assert "last_result" not in at.session_state
+        err_text = "\n".join(e.value for e in at.error)
+        assert "Operator PIN" in err_text
+
+        # 3. Enter valid Live PIN, trigger Tier-2 REFER, then co-sign with Guardian PIN!
+        live_pin_input = next(t for t in at.text_input if "Operator Live PIN" in t.label)
+        live_pin_input.set_value("secret-live-pin").run()
+        next(b for b in at.button if "Tier-2 10 HBAR" in b.label).click().run()
+        assert not at.exception
+        assert "last_result" in at.session_state
+        assert at.session_state["last_result"]["record"]["state"] == "SCHEDULED"
+
+        # Guardian queue now displays live pending ScheduleCreate + Co-Sign button
+        g_pin_input = next(t for t in at.text_input if "Guardian Co-Sign PIN" in t.label)
+        g_pin_input.set_value("secret-guard-pin").run()
+        sign_btn = next(b for b in at.button if b.label == "✍️ Guardian Co-Sign")
+        sign_btn.click().run()
+        assert not at.exception
+        # Schedule is now executed and queue is back to 0 pending live schedules
+        assert not any(b.label == "✍️ Guardian Co-Sign" for b in at.button)
