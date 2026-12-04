@@ -1,7 +1,6 @@
 # SentinelDesk — Lean Canvas
 
-> **Status: hypotheses.** Nothing below has been validated with users or revenue. The
-> [validation log](validation-log.md) records what has been tested with people outside the team.
+> **Status: hypotheses.** Nothing below has been validated with users or revenue.
 
 ## Problem
 
