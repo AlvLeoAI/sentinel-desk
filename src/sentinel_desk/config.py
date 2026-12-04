@@ -59,6 +59,8 @@ class SentinelSettings(BaseSettings):
     signal_oracle_url: str = "http://127.0.0.1:8000/x402/signal"
     signal_recipient_account_id: str = "0.0.7000002"
     signal_price_tinybars: int = Field(default=1_000_000, ge=1)  # 0.01 HBAR
+    # Lookback for measured pool volatility (Mirror Node log ranges must stay under 7 days)
+    signal_window_seconds: int = Field(default=86_400, ge=3_600, le=518_400)
 
     # Google ADK / Gemini (3.5 Flash-Lite primary, 3.6/3.8 Flash fallback chain)
     gemini_model: str = "gemini-3.5-flash-lite"

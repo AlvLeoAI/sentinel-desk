@@ -42,6 +42,19 @@ def _fmt_sauce(base_units: int) -> str:
     return f"{base_units / 1_000_000:,.2f} SAUCE"
 
 
+def _fmt_vol(sig: dict[str, Any]) -> str:
+    """Realized volatility with the evidence behind it (older records lack the evidence)."""
+    base = f"`{sig['volatility_bps']} bps`"
+    window = int(sig.get("window_seconds") or 0)
+    if not window:
+        return base
+    return f"{base} over {window / 3600:.0f}h · {int(sig.get('sample_count') or 0)} pool updates"
+
+
+def _sim_tag(sig: dict[str, Any]) -> str:
+    return " *(simulated)*" if sig.get("regime_simulated") else ""
+
+
 def _fmt_utc_from_hedera_ts(ts_raw: str | None) -> str:
     if not ts_raw:
         return "—"
@@ -436,7 +449,7 @@ def main() -> None:
                     "scenario_hint": hint,
                     "dry_run": is_dry_run,
                 }
-                if regime:
+                if regime and is_dry_run:
                     payload["regime_override"] = regime
                 if operator_pin:
                     payload["operator_pin"] = operator_pin
@@ -504,8 +517,8 @@ def main() -> None:
                 else _tx_md("Blocky402 Tx", sig["payment_tx_id"])
             )
             dc[0].markdown(
-                f"**Self-Hosted x402 Signal:** `{sig['regime']}`  \n"
-                f"**24h Realized Volatility:** `{sig['volatility_bps']} bps`  \n"
+                f"**Self-Hosted x402 Signal:** `{sig['regime']}`{_sim_tag(sig)}  \n"
+                f"**Realized Volatility:** {_fmt_vol(sig)}  \n"
                 f"**Paid:** `{_fmt_hbar(sig['payment_amount_tinybars'])}`  \n"
                 f"{x402_tx_line}"
             )
@@ -597,7 +610,7 @@ def main() -> None:
     with st.expander(extra_title, expanded=False):
         extra_cols = st.columns(3)
         extra_scenarios = [
-            ("🟡 High-Vol x402 Signal (REFER R7)", "approved_dca", "HIGH_VOL"),
+            ("🟡 Simulated High-Vol Signal (REFER R7)", "approved_dca", "HIGH_VOL"),
             ("🔴 Oversized 30 HBAR Cap (DECLINED R4)", "decline_cap", None),
             ("🔴 Split Structuring Probe (DECLINED R6)", "structuring_probe", None),
         ]
@@ -607,14 +620,19 @@ def main() -> None:
                     label,
                     use_container_width=True,
                     key=f"ebtn_{idx}",
-                    disabled=live_locked,
+                    disabled=live_locked or (regime is not None and not is_dry_run),
+                    help=(
+                        "Dry-Run only: live cycles always act on the measured signal."
+                        if regime
+                        else None
+                    ),
                 ):
                     epayload: dict[str, Any] = {
                         "idempotency_key": f"ui-{hint}-{uuid.uuid4().hex[:8]}",
                         "scenario_hint": hint,
                         "dry_run": is_dry_run,
                     }
-                    if regime:
+                    if regime and is_dry_run:
                         epayload["regime_override"] = regime
                     if operator_pin:
                         epayload["operator_pin"] = operator_pin
@@ -629,8 +647,12 @@ def main() -> None:
             )
             regime_choice = fc2.selectbox(
                 "x402 Signal Regime",
-                options=["LIVE_AUTO", "NORMAL", "HIGH_VOL", "THIN_LIQUIDITY"],
-                help="Overrides the self-hosted x402 Signal Oracle regime for stress testing.",
+                options=["MEASURED", "NORMAL", "HIGH_VOL", "THIN_LIQUIDITY"],
+                disabled=not is_dry_run,
+                help=(
+                    "Dry-Run only: forces a simulated regime for stress testing. "
+                    "Live cycles always act on the measured signal."
+                ),
             )
             fc3.markdown("<div style='height: 1.75rem;'></div>", unsafe_allow_html=True)
             submitted = fc3.form_submit_button(
@@ -644,7 +666,7 @@ def main() -> None:
                     "scenario_hint": custom_prompt.strip(),
                     "dry_run": is_dry_run,
                 }
-                if regime_choice != "LIVE_AUTO":
+                if regime_choice != "MEASURED" and is_dry_run:
                     cpayload["regime_override"] = regime_choice
                 if operator_pin:
                     cpayload["operator_pin"] = operator_pin
@@ -782,8 +804,8 @@ def main() -> None:
                     f"{_fmt_mandate_hash_tag(cyc['mandate_hash'], mandate_hash_short)}"
                 )
                 cols[1].markdown(
-                    f"**x402 Signal:** `{sig['regime']}` "
-                    f"(24h Vol: `{sig['volatility_bps']} bps`)  \n"
+                    f"**x402 Signal:** `{sig['regime']}`{_sim_tag(sig)} "
+                    f"(Vol: {_fmt_vol(sig)})  \n"
                     "**Settlement:** `Simulated (0 HBAR)`"
                 )
                 cols[2].markdown(
@@ -813,7 +835,7 @@ def main() -> None:
                     f"{rule_line}  \n"
                     f"**Mandate Hash:** "
                     f"{_fmt_mandate_hash_tag(cyc['mandate_hash'], mandate_hash_short)}  \n"
-                    f"**Regime:** `{sig['regime']}` (24h Vol: `{sig['volatility_bps']} bps`)"
+                    f"**Regime:** `{sig['regime']}` (Vol: {_fmt_vol(sig)})"
                 )
                 sign_tx = (cyc.get("schedule_sign_result") or {}).get("sign_transaction_id")
                 cols[1].markdown(

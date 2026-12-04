@@ -157,6 +157,14 @@ class X402SignalReceipt(FrozenModel):
     payment_tx_id: str = Field(min_length=1, max_length=128)
     facilitator_url: str = Field(min_length=1, max_length=512)
     received_at: datetime
+    # Measured pool price-path evidence behind `regime` (defaults keep older records loadable).
+    window_seconds: int = Field(default=0, strict=True, ge=0, le=604_800)
+    sample_count: int = Field(default=0, strict=True, ge=0, le=1_000_000)
+    price_range_bps: BasisPoints = 0
+    max_move_bps: BasisPoints = 0
+    net_drift_bps: int = Field(default=0, strict=True, ge=-10_000, le=10_000)
+    # True only in Dry-Run when an operator forced `regime` for a stress scenario.
+    regime_simulated: bool = False
 
 
 class TradeProposal(FrozenModel):

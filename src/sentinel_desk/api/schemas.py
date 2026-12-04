@@ -12,6 +12,7 @@ class RunCycleRequestDTO(BaseModel):
 
     idempotency_key: Identifier | None = None
     scenario_hint: str | None = Field(default=None, max_length=400)
+    # Dry-Run stress scenarios only; live cycles always use the measured signal.
     regime_override: MarketRegime | None = None
     dry_run: bool = False
     operator_pin: str | None = Field(default=None, max_length=128)

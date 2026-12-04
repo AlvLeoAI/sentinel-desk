@@ -66,6 +66,9 @@ If `proposal.action == "HOLD"`, the cycle records `APPROVED` (`NO_TRADE_HOLD`) w
 
 - **SaucerSwap V1 Router V3:** `0.0.19264` via Hashio JSON-RPC (`https://testnet.hashio.io/api`, `chainId = 296`), trading **WHBAR (`0.0.15058`, 8 dec) ↔ SAUCE (`0.0.1183558`, 6 dec)** on Pool `0.0.2656382`.
 - **x402 Paid Signal (Blocky402):** Companion FastAPI endpoint `/x402/signal` gated with HTTP `402 Payment Required` settling via **Blocky402 Testnet Facilitator** (`https://api.testnet.blocky402.com`, `hedera:testnet`, gas-sponsored `feePayer: 0.0.7162784`).
+  - **Measured signal:** realized volatility, price range, largest single move, and net drift are computed from the pool's `Sync` event logs on the Mirror Node (`/api/v1/contracts/{pool}/results/logs`, 24h default lookback). Regime bands: `THIN_LIQUIDITY` below `1,000 HBAR` depth, `HIGH_VOL` at `>= 300 bps`, `LOW_VOL` at `< 30 bps`, else `NORMAL`.
+  - **Measure before settle:** history is read before the payment is settled; an unavailable history returns `503` with no charge.
+  - **Override is Dry-Run only:** `regime_override` on a live cycle is rejected (`400 SIMULATION_ONLY_PARAMETER`); in Dry-Run it sets `regime_simulated: true` and never alters the measured numbers.
 - **HITL Multisig (`REFER`):** Native Hedera `ScheduleCreateTransaction` + Guardian `ScheduleSignTransaction` via `hiero-sdk-python`.
 - **HCS-14 Identity & Audit Log:** Sequence #1 on the HCS Audit Topic publishes the agent's HCS-14 Universal Agent ID (`uaid:aid:...`) & Mandate Manifest; every cycle appends a canonical JSON decision envelope verifiable on HashScan.
 

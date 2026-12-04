@@ -7,13 +7,14 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sentinel_desk.adapters.x402.signal_server import SignalRequestDTO, compute_market_signal
+from sentinel_desk.adapters.x402.signal_server import MarketSignalEngine, SignalRequestDTO
 from sentinel_desk.agent.strategist import build_preset_degraded_proposal
 from sentinel_desk.config import SentinelSettings, build_default_mandate
 from sentinel_desk.domain.errors import (
     DailyLlmBudgetExceededError,
     InfrastructureUnavailableError,
     ScheduleApprovalError,
+    SimulationOnlyParameterError,
 )
 from sentinel_desk.domain.guardrails import evaluate_trade_proposal
 from sentinel_desk.domain.models import (
@@ -61,6 +62,7 @@ class SentinelOrchestrator:
         mirror_node: MirrorNodePort,
         market_oracle: MarketOraclePort,
         x402_signal: X402SignalPort,
+        signal_engine: MarketSignalEngine,
         strategist: LlmStrategistPort,
         execution: DeFiExecutionPort,
         hcs_anchor: HcsAnchorPort,
@@ -71,6 +73,7 @@ class SentinelOrchestrator:
         self.mirror_node = mirror_node
         self.market_oracle = market_oracle
         self.x402_signal = x402_signal
+        self.signal_engine = signal_engine
         self.strategist = strategist
         self.execution = execution
         self.hcs_anchor = hcs_anchor
@@ -224,6 +227,12 @@ class SentinelOrchestrator:
                 "(or switch to Dry-Run Simulation mode for zero-spend testing)."
             )
 
+        if regime_override is not None and not dry_run:
+            raise SimulationOnlyParameterError(
+                "regime_override is a Dry-Run stress parameter; live cycles always act on the "
+                "measured x402 market signal."
+            )
+
         now_utc = self.clock.now_utc()
         idem_key = idempotency_key or f"cycle-{uuid.uuid4().hex[:12]}"
         req_hash = sha256_digest(
@@ -301,29 +310,44 @@ class SentinelOrchestrator:
             sig_dto = SignalRequestDTO(
                 cycle_id=cycle_id,
                 pool_id=pool.pool_id,
+                token_in=pool.token_in,
+                token_out=pool.token_out,
                 reserve_in_base_units=pool.reserve_in_base_units,
                 reserve_out_base_units=pool.reserve_out_base_units,
-                regime_override=regime_override,
             )
-            computed = compute_market_signal(sig_dto)
+            computed = await self.signal_engine.build_signal(sig_dto, now_utc=now_utc)
+            regime = MarketRegime(computed["regime"])
+            bias = computed["recommended_bias"]
+            summary = computed["summary"]
+            if regime_override is not None:
+                # Stress scenario: force the regime but keep the measured numbers, labelled.
+                regime = regime_override
+                stressed = regime_override in (MarketRegime.HIGH_VOL, MarketRegime.THIN_LIQUIDITY)
+                bias = "CAUTION" if stressed else "ACCUMULATE"
+                summary = (
+                    f"SIMULATED {regime_override.value} stress regime (Dry-Run operator "
+                    f"override). Measured signal was {summary}"
+                )
             signal = X402SignalReceipt(
                 signal_id=computed["signal_id"],
                 provider_url=self.settings.signal_oracle_url,
-                regime=MarketRegime(computed["regime"]),
+                regime=regime,
                 volatility_bps=int(computed["volatility_bps"]),
-                recommended_bias=computed["recommended_bias"],
-                summary=computed["summary"],
+                recommended_bias=bias,
+                summary=summary,
                 payment_network="mock:local",
                 payment_amount_tinybars=0,
                 payment_tx_id="dry-run-no-x402-spend",
                 facilitator_url=self.settings.blocky402_facilitator_url,
                 received_at=now_utc,
+                window_seconds=int(computed["window_seconds"]),
+                sample_count=int(computed["sample_count"]),
+                price_range_bps=int(computed["price_range_bps"]),
+                max_move_bps=int(computed["max_move_bps"]),
+                net_drift_bps=int(computed["net_drift_bps"]),
+                regime_simulated=regime_override is not None,
             )
         else:
-            if regime_override is not None and hasattr(self.x402_signal, "regime_override"):
-                self.x402_signal.regime_override = regime_override  # type: ignore[attr-defined]
-            elif regime_override is not None and hasattr(self.x402_signal, "regime"):
-                self.x402_signal.regime = regime_override  # type: ignore[attr-defined]
             signal = await self.x402_signal.purchase_market_signal(
                 pool=pool,
                 cycle_id=cycle_id,

@@ -10,11 +10,17 @@ import pytest
 from sentinel_desk.adapters.hedera.execution import FakeDeFiExecutionAdapter
 from sentinel_desk.adapters.hedera.hcs_anchor import FakeHcsAnchorClient
 from sentinel_desk.adapters.hedera.mirror_node import FakeMirrorNodeClient
+from sentinel_desk.adapters.hedera.pool_history import FakePoolHistory
 from sentinel_desk.adapters.hedera.saucerswap import FakeMarketOracle
 from sentinel_desk.adapters.x402.blocky402_client import FakeX402SignalClient
+from sentinel_desk.adapters.x402.signal_server import MarketSignalEngine
 from sentinel_desk.agent.strategist import FakeDeFiStrategist
 from sentinel_desk.config import SentinelSettings
-from sentinel_desk.domain.errors import InfrastructureUnavailableError, ScheduleApprovalError
+from sentinel_desk.domain.errors import (
+    InfrastructureUnavailableError,
+    ScheduleApprovalError,
+    SimulationOnlyParameterError,
+)
 from sentinel_desk.domain.models import CycleState, ExecutionStatus, MarketRegime, Verdict
 from sentinel_desk.services.orchestrator import SentinelOrchestrator
 from sentinel_desk.storage.sqlite_ledger import SqliteLedgerRepository
@@ -34,6 +40,8 @@ def _make_orchestrator(
     *,
     mirror_fail: Exception | None = None,
     hcs_timeout: bool = False,
+    signal_regime: MarketRegime = MarketRegime.NORMAL,
+    history_fail: Exception | None = None,
 ) -> SentinelOrchestrator:
     settings = SentinelSettings(hedera_network="mock", db_path=str(tmp_path / "test.sqlite3"))
     return SentinelOrchestrator(
@@ -41,7 +49,8 @@ def _make_orchestrator(
         clock=_FrozenClock(FIXED_NOW),
         mirror_node=FakeMirrorNodeClient(fail_with=mirror_fail),
         market_oracle=FakeMarketOracle(),
-        x402_signal=FakeX402SignalClient(),
+        x402_signal=FakeX402SignalClient(regime=signal_regime),
+        signal_engine=MarketSignalEngine(FakePoolHistory(fail_with=history_fail)),
         strategist=FakeDeFiStrategist(),
         execution=FakeDeFiExecutionAdapter(guardian_account_id=settings.guardian_account_id),
         hcs_anchor=FakeHcsAnchorClient(simulate_timeout=hcs_timeout),
@@ -98,14 +107,59 @@ async def test_orchestrator_approved_refer_guardian_sign_and_declined(tmp_path: 
     assert declined.record.swap_result is None
     assert declined.record.schedule_result is None
 
-    # 5. HIGH_VOL x402 regime escalates small DCA swap to REFER
-    vol_refer = await orch.run_cycle(
-        idempotency_key="demo-highvol",
-        scenario_hint="approved_dca",
-        regime_override=MarketRegime.HIGH_VOL,
-    )
+
+async def test_high_vol_signal_escalates_small_swap_to_refer(tmp_path: Path) -> None:
+    orch = _make_orchestrator(tmp_path, signal_regime=MarketRegime.HIGH_VOL)
+    vol_refer = await orch.run_cycle(idempotency_key="demo-highvol", scenario_hint="approved_dca")
     assert vol_refer.record.decision.verdict == Verdict.REFER
     assert vol_refer.record.state == CycleState.SCHEDULED
+
+
+async def test_live_cycle_rejects_regime_override_before_any_spend(tmp_path: Path) -> None:
+    orch = _make_orchestrator(tmp_path)
+    with pytest.raises(SimulationOnlyParameterError):
+        await orch.run_cycle(
+            idempotency_key="live-override",
+            scenario_hint="approved_dca",
+            regime_override=MarketRegime.HIGH_VOL,
+        )
+    assert orch.ledger.list_cycles(limit=5) == ()
+
+
+async def test_dry_run_reports_measured_signal_and_labels_simulated_override(
+    tmp_path: Path,
+) -> None:
+    orch = _make_orchestrator(tmp_path)
+
+    measured = await orch.run_cycle(scenario_hint="approved_dca", dry_run=True)
+    sig = measured.record.x402_signal
+    assert sig.regime == MarketRegime.NORMAL
+    assert sig.regime_simulated is False
+    assert sig.sample_count == 7
+    assert sig.window_seconds == 86_400
+    assert 30 <= sig.volatility_bps < 300
+
+    stressed = await orch.run_cycle(
+        scenario_hint="approved_dca",
+        dry_run=True,
+        regime_override=MarketRegime.HIGH_VOL,
+    )
+    stress_sig = stressed.record.x402_signal
+    assert stress_sig.regime == MarketRegime.HIGH_VOL
+    assert stress_sig.regime_simulated is True
+    assert stress_sig.summary.startswith("SIMULATED HIGH_VOL")
+    # The forced regime never rewrites the measured numbers.
+    assert stress_sig.volatility_bps == sig.volatility_bps
+    assert stressed.record.decision.verdict == Verdict.REFER
+
+
+async def test_dry_run_fails_closed_when_pool_history_is_unavailable(tmp_path: Path) -> None:
+    orch = _make_orchestrator(
+        tmp_path,
+        history_fail=InfrastructureUnavailableError("logs down", dependency="mirror_node"),
+    )
+    with pytest.raises(InfrastructureUnavailableError):
+        await orch.run_cycle(scenario_hint="approved_dca", dry_run=True)
 
 
 async def test_fault_injection_mirror_failure_raises_503_not_declined(tmp_path: Path) -> None:

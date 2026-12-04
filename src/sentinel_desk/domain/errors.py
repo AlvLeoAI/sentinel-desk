@@ -54,6 +54,13 @@ class ScheduleApprovalError(SentinelError):
     error_code = "SCHEDULE_APPROVAL_DENIED"
 
 
+class SimulationOnlyParameterError(SentinelError):
+    """Raised when a Dry-Run-only stress parameter is sent on a live cycle."""
+
+    http_status = 400
+    error_code = "SIMULATION_ONLY_PARAMETER"
+
+
 class DailyLlmBudgetExceededError(SentinelError):
     """Raised when the daily live Gemini strategist call ceiling is reached."""
 

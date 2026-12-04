@@ -21,9 +21,13 @@ from sentinel_desk.adapters.hedera.hcs_anchor import (
     LiveTestnetHcsAnchorClient,
 )
 from sentinel_desk.adapters.hedera.mirror_node import FakeMirrorNodeClient, LiveMirrorNodeClient
+from sentinel_desk.adapters.hedera.pool_history import FakePoolHistory, LiveMirrorPoolHistory
 from sentinel_desk.adapters.hedera.saucerswap import FakeMarketOracle, LiveSaucerSwapOracle
 from sentinel_desk.adapters.x402.blocky402_client import Blocky402SignalClient
-from sentinel_desk.adapters.x402.signal_server import create_x402_signal_router
+from sentinel_desk.adapters.x402.signal_server import (
+    MarketSignalEngine,
+    create_x402_signal_router,
+)
 from sentinel_desk.agent.strategist import FakeDeFiStrategist, GoogleAdkDeFiStrategist
 from sentinel_desk.api.schemas import (
     ErrorResponseDTO,
@@ -56,6 +60,7 @@ def _build_default_orchestrator(
             max_lag_seconds=settings.mirror_node_max_lag_seconds,
         )
         market_oracle: Any = LiveSaucerSwapOracle(settings.saucerswap_api_url)
+        pool_history: Any = LiveMirrorPoolHistory(settings.mirror_node_url)
         execution: Any = LiveHederaDeFiExecutionAdapter(
             network=settings.hedera_network,
             rpc_url=settings.hashio_rpc_url,
@@ -73,6 +78,7 @@ def _build_default_orchestrator(
     else:
         mirror_node = FakeMirrorNodeClient()
         market_oracle = FakeMarketOracle()
+        pool_history = FakePoolHistory()
         execution = FakeDeFiExecutionAdapter(guardian_account_id=settings.guardian_account_id)
         hcs_anchor = FakeHcsAnchorClient(topic_id=settings.hcs_audit_topic_id)
 
@@ -102,6 +108,10 @@ def _build_default_orchestrator(
         mirror_node=mirror_node,
         market_oracle=market_oracle,
         x402_signal=x402_signal,
+        signal_engine=MarketSignalEngine(
+            pool_history,
+            window_seconds=settings.signal_window_seconds,
+        ),
         strategist=strategist,
         execution=execution,
         hcs_anchor=hcs_anchor,
@@ -135,6 +145,9 @@ def create_app(
         allow_headers=["*"],
     )
 
+    orch = orchestrator or _build_default_orchestrator(cfg, app)
+
+    # The paid endpoint and Dry-Run share one engine, so both report the same measured signal.
     x402_net = "hedera:testnet" if cfg.hedera_network == "testnet" else "mock:local"
     app.include_router(
         create_x402_signal_router(
@@ -142,10 +155,10 @@ def create_app(
             price_tinybars=cfg.signal_price_tinybars,
             pay_to_account_id=cfg.signal_recipient_account_id,
             facilitator_url=cfg.blocky402_facilitator_url,
+            engine=orch.signal_engine,
+            now_provider=orch.clock.now_utc,
         )
     )
-
-    orch = orchestrator or _build_default_orchestrator(cfg, app)
     cycle_timestamps: deque[float] = deque()
     guardian_timestamps: deque[float] = deque()
     app.state.settings = cfg

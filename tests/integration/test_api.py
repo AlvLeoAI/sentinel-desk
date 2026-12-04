@@ -34,6 +34,8 @@ def test_api_end_to_end_approved_refer_sign_and_declined(tmp_path: Path) -> None
         json={
             "cycle_id": "probe-402",
             "pool_id": "0.0.2656382",
+            "token_in": "0.0.15058",
+            "token_out": "0.0.1183558",
             "reserve_in_base_units": 7_535_306_521_903,
             "reserve_out_base_units": 4_296_611_444_406,
         },

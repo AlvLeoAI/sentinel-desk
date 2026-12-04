@@ -11,4 +11,6 @@ In accordance with ETHGlobal's AI usage and spec-driven development guidelines, 
 ## AI Coding Assistance
 - **Tool:** Antigravity (Google Gemini coding assistant).
 - **How it was used:** Spec-driven pair programming to scaffold boilerplate (`pyproject.toml`, FastAPI routers, Streamlit cockpit layout), implement Pydantic v2 domain schemas and deterministic unit/isolation tests, and assist with `hiero-sdk-python` / `web3.py` / Blocky402 integration wiring under explicit human review.
+- **Tool:** Claude Code (Anthropic).
+- **How it was used:** Reviewed the project against the track's judging criteria and, under human direction and review, replaced the constant-valued x402 market signal with one measured from on-chain pool history (`adapters/hedera/pool_history.py`, `adapters/x402/signal_server.py`), restricted `regime_override` to Dry-Run, and added the corresponding tests and docs.
 - **Transparency:** All architecture specs and prompt templates used by the runtime agent are committed directly in `docs/specs/` and `src/sentinel_desk/agent/prompts/`.

@@ -112,7 +112,6 @@ class Blocky402SignalClient:
         agent_account_id: HederaEntityId,
         agent_private_key: str,
         max_price_tinybars: int = 10_000_000,  # 0.10 HBAR hard cap per data query
-        regime_override: MarketRegime | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.signal_url = signal_url
@@ -121,7 +120,6 @@ class Blocky402SignalClient:
         self.agent_account_id = agent_account_id
         self.agent_private_key = agent_private_key
         self.max_price_tinybars = max_price_tinybars
-        self.regime_override = regime_override
         self._transport = transport
 
     async def purchase_market_signal(
@@ -134,11 +132,11 @@ class Blocky402SignalClient:
         payload_body: dict[str, Any] = {
             "cycle_id": cycle_id,
             "pool_id": pool.pool_id,
+            "token_in": pool.token_in,
+            "token_out": pool.token_out,
             "reserve_in_base_units": pool.reserve_in_base_units,
             "reserve_out_base_units": pool.reserve_out_base_units,
         }
-        if self.regime_override is not None:
-            payload_body["regime_override"] = self.regime_override.value
 
         try:
             async with httpx.AsyncClient(
@@ -221,6 +219,11 @@ class Blocky402SignalClient:
                     payment_tx_id=data["payment_tx_id"],
                     facilitator_url=data["facilitator_url"],
                     received_at=now_utc,
+                    window_seconds=int(data.get("window_seconds", 0)),
+                    sample_count=int(data.get("sample_count", 0)),
+                    price_range_bps=int(data.get("price_range_bps", 0)),
+                    max_move_bps=int(data.get("max_move_bps", 0)),
+                    net_drift_bps=int(data.get("net_drift_bps", 0)),
                 )
         except InfrastructureUnavailableError:
             raise

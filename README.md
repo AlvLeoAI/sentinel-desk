@@ -86,6 +86,23 @@ All trade arithmetic runs in exact integer base units (`1 HBAR = 100,000,000` ti
 
 ---
 
+## x402 Market Signal: Measured From On-Chain Pool History
+
+The paid `/x402/signal` endpoint does not assert a regime; it measures one. For each request it reads the pool's `Sync(reserve0, reserve1)` event logs from the Hedera Mirror Node over a 24h lookback (`SENTINEL_SIGNAL_WINDOW_SECONDS`) and derives the price path of `SAUCE per HBAR`. Because a constant-product pool's price moves only when its reserves change, those logs are the complete path, not a sample.
+
+| Field | Meaning |
+| :--- | :--- |
+| `volatility_bps` | Realized volatility: root of the summed squared log returns between consecutive reserve updates |
+| `sample_count` / `window_seconds` | Number of reserve updates used and the window they cover |
+| `price_range_bps` / `max_move_bps` / `net_drift_bps` | High-low range, largest single move, and signed net change over the window |
+| `regime` | `THIN_LIQUIDITY` if pool depth `< 1,000 HBAR`; else `HIGH_VOL` at `>= 300 bps`, `LOW_VOL` at `< 30 bps`, otherwise `NORMAL` |
+
+- **Fail-closed and charge-safe:** if the Mirror Node history is unavailable the endpoint returns `503` *before* settling the x402 payment, and the cycle surfaces `503 SYSTEM_ERROR`.
+- **No caller-chosen regime on live cycles:** `regime_override` is accepted only in Dry-Run stress scenarios, where the receipt is flagged `regime_simulated: true` and keeps the measured numbers. A live cycle that sends it is rejected with `400 SIMULATION_ONLY_PARAMETER` before any spend.
+- *Known v0.1 boundary:* the signal server is self-hosted, so the Agent pays a vendor account controlled by the same operator. The x402 challenge, Blocky402 verification, and on-chain settlement are real; the buyer and seller are not independent parties.
+
+---
+
 ## Protocol Engineering Challenges Solved
 
 1. **Canonical Low-S secp256k1 Signing for Python ↔ Blocky402 Interop:** `hiero-sdk-python==0.2.0` delegates ECDSA signing to Python `cryptography` without normalizing `s`, emitting high-S signatures (`s > n/2`) ~50% of the time—which Blocky402's JS `@noble/curves` verifier rejects (`invalid_exact_hedera_payload_signature_invalid`). Implemented canonical EIP-2 low-S normalization (`sign_ecdsa_low_s` in `src/sentinel_desk/adapters/x402/blocky402_client.py`), verified 5/5 live on `api.testnet.blocky402.com/verify` and pinned by a 40-signature unit invariant test.
