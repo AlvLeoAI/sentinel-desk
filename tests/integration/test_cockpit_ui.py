@@ -127,11 +127,11 @@ def test_cockpit_ui_live_pin_gate_clears_stale_result_and_shows_403_banner(
         # Guardian queue now displays live pending ScheduleCreate + Co-Sign button
         g_pin_input = next(t for t in at.text_input if "Guardian Co-Sign PIN" in t.label)
         g_pin_input.set_value("secret-guard-pin").run()
-        sign_btn = next(b for b in at.button if b.label == "✍️ Guardian Co-Sign")
+        sign_btn = next(b for b in at.button if b.label == "Guardian Co-Sign")
         sign_btn.click().run()
         assert not at.exception
         # Schedule is now executed and queue is back to 0 pending live schedules
-        assert not any(b.label == "✍️ Guardian Co-Sign" for b in at.button)
+        assert not any(b.label == "Guardian Co-Sign" for b in at.button)
 
 
 def test_cockpit_ui_autonomous_cycle_and_strategist_dissent_escalation(tmp_path: Path) -> None:
@@ -255,7 +255,7 @@ def test_cockpit_ui_shows_holds_window_state_and_pool_facts_accurately(tmp_path:
         # Button labels describe the order; none promises a verdict that live state can change.
         labels = [b.label for b in at.button]
         assert not any("REFER → HITL" in label or "DECLINED R" in label for label in labels)
-        assert any(s.value == "🚀 Start Here — Guided Demo Flow" for s in at.subheader)
+        assert any(s.value == "Start Here — Guided Demo Flow" for s in at.subheader)
         note = texts(at)
         assert "Outcomes follow live balances and the 24h window" in note
         # The note accounts for all four buttons, not three.
@@ -278,3 +278,50 @@ def test_cockpit_ui_shows_holds_window_state_and_pool_facts_accurately(tmp_path:
         hold_rows = [e.label for e in at.expander if "0.00 HBAR" in e.label]
         assert hold_rows
         assert all("HOLD (no trade)" in row and "APPROVED" not in row for row in hold_rows)
+
+
+# Marks that carry meaning and are allowed anywhere in the cockpit: verdict colours, HOLD,
+# Dry-Run and Live, warnings, the heartbeat state dot, and the title shield.
+_MEANINGFUL_MARKS = "🟢🟡🔴⏸⚪🧪⚡⚠🛡"
+
+
+def _decorative_marks(text: str) -> list[str]:
+    return [
+        ch
+        for ch in text
+        if (0x1F000 <= ord(ch) <= 0x1FAFF or 0x2600 <= ord(ch) <= 0x27BF or ch == "\u20e3")
+        and ch not in _MEANINGFUL_MARKS
+    ]
+
+
+def test_cockpit_ui_uses_emoji_only_for_state_never_for_decoration(tmp_path: Path) -> None:
+    settings = SentinelSettings(
+        hedera_network="mock",
+        llm_mode="fake",
+        db_path=str(tmp_path / "ui_marks.sqlite3"),
+        signal_oracle_url="http://testserver/x402/signal",
+        demo_live_pin="operator-pin",
+    )
+    client = TestClient(create_app(settings=settings))
+    get_fn, post_fn = _patch_httpx_to_testclient(client)
+    with patch("httpx.get", side_effect=get_fn), patch("httpx.post", side_effect=post_fn):
+        at = AppTest.from_file(COCKPIT_PATH, default_timeout=15)
+        at.run()
+        assert not at.exception
+        next(b for b in at.button if "Smart-DCA 2 HBAR" in b.label).click().run()
+        assert not at.exception
+
+        headings = [h.value for h in (*at.subheader, *at.title)]
+        buttons = [b.label for b in at.button]
+        expanders = [e.label for e in at.expander]
+        for text in (*headings, *buttons, *expanders):
+            assert _decorative_marks(text) == [], text
+
+        # A button never carries a verdict colour: live state decides the outcome, not the label.
+        assert not any(mark in label for label in buttons for mark in "🟢🟡🔴")
+        assert [label for label in buttons if label[:2] in ("1.", "2.", "3.", "4.")] == [
+            "1. Smart-DCA 2 HBAR · within Tier-1 cap",
+            "2. Tier-2 10 HBAR · above Tier-1 cap",
+            "3. Urgent Order · 500 bps slippage",
+            "4. Autonomous Cycle — Strategist Decides Size, Slippage, or HOLD",
+        ]

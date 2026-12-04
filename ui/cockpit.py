@@ -322,7 +322,7 @@ def _render_heartbeat_panel() -> None:
 
     st.divider()
     state = "🟢 Running" if hb["running"] else "⚪ Stopped"
-    st.subheader(f"🫀 Autonomous Heartbeat — Hedera Schedule Service ({state})")
+    st.subheader(f"Autonomous Heartbeat — Hedera Schedule Service ({state})")
     st.caption(
         "The agent schedules its own next wake-up on Hedera as a long-term scheduled transaction "
         "(`wait_for_expiry`). When that tick executes on-chain, one autonomous cycle runs with "
@@ -378,9 +378,9 @@ def _render_heartbeat_panel() -> None:
                 st.error(_friendly_error_message(code, body))
 
 
-def _link_pill(icon: str, label: str, entity_id: str, url: str) -> str:
+def _link_pill(label: str, entity_id: str, url: str) -> str:
     return (
-        f"<span class='sd-nowrap'>{icon} <b>{label}:</b> "
+        f"<span class='sd-nowrap'><b>{label}:</b> "
         f"<a href='{url}' target='_blank' rel='noopener'><code>{entity_id}</code></a></span>"
     )
 
@@ -434,19 +434,18 @@ def main() -> None:
         r1 = st.columns(4)
         r1[0].markdown(
             _link_pill(
-                "🤖", "Agent", ready["agent_account_id"], mandate_info["agent_hashscan_url"]
+                "Agent", ready["agent_account_id"], mandate_info["agent_hashscan_url"]
             ),
             unsafe_allow_html=True,
         )
         r1[1].markdown(
             _link_pill(
-                "🏦", "Vault", ready["guardian_account_id"], mandate_info["guardian_hashscan_url"]
+                "Vault", ready["guardian_account_id"], mandate_info["guardian_hashscan_url"]
             ),
             unsafe_allow_html=True,
         )
         r1[2].markdown(
             _link_pill(
-                "📡",
                 "x402 Vendor",
                 mandate_info["signal_vendor_account_id"],
                 mandate_info["signal_vendor_hashscan_url"],
@@ -455,28 +454,28 @@ def main() -> None:
         )
         r1[3].markdown(
             _link_pill(
-                "⛓️", "HCS Topic", ready["hcs_audit_topic_id"], mandate_info["hcs_topic_url"]
+                "HCS Topic", ready["hcs_audit_topic_id"], mandate_info["hcs_topic_url"]
             ),
             unsafe_allow_html=True,
         )
         r2 = st.columns(4)
         r2[0].markdown(
-            _link_pill("🔀", "Router", pair["router_id"], mandate_info["router_hashscan_url"]),
+            _link_pill("Router", pair["router_id"], mandate_info["router_hashscan_url"]),
             unsafe_allow_html=True,
         )
         r2[1].markdown(
-            _link_pill("💧", "Pool", pair["pool_id"], mandate_info["pool_hashscan_url"]),
+            _link_pill("Pool", pair["pool_id"], mandate_info["pool_hashscan_url"]),
             unsafe_allow_html=True,
         )
         r2[2].markdown(
-            _link_pill("🪙", "WHBAR", pair["token_in"], mandate_info["whbar_hashscan_url"]),
+            _link_pill("WHBAR", pair["token_in"], mandate_info["whbar_hashscan_url"]),
             unsafe_allow_html=True,
         )
         r2[3].markdown(
-            _link_pill("🪙", "SAUCE", pair["token_out"], mandate_info["sauce_hashscan_url"]),
+            _link_pill("SAUCE", pair["token_out"], mandate_info["sauce_hashscan_url"]),
             unsafe_allow_html=True,
         )
-        st.caption(f"🪪 **HCS-14 Agent UAID:** `{mandate_info['agent_uaid']}`")
+        st.caption(f"**HCS-14 Agent UAID:** `{mandate_info['agent_uaid']}`")
 
     # Metrics Row 1: Live Mirror Node Balances & Pool Depth
     if telemetry:
@@ -512,7 +511,7 @@ def main() -> None:
     caps[3].metric("Max Slippage Ceiling", f"{mandate['max_slippage_bps']} bps")
 
     # Above-the-fold Start Here flow + Immediate Result Card
-    st.subheader("🚀 Start Here — Guided Demo Flow")
+    st.subheader("Start Here — Guided Demo Flow")
 
     # Execution mode selector (zero-spend simulation vs PIN-gated live settlement)
     mode_c1, mode_c2 = st.columns([2, 1.5])
@@ -555,9 +554,9 @@ def main() -> None:
     # Primary 3-step recommended buttons (cobalt blue primary buttons via theme)
     primary_cols = st.columns(3)
     primary_scenarios = [
-        ("1️⃣ Smart-DCA 2 HBAR · within Tier-1 cap", "approved_dca", None, "primary"),
-        ("2️⃣ Tier-2 10 HBAR · above Tier-1 cap", "refer_large", None, "primary"),
-        ("3️⃣ Urgent Order · 500 bps slippage", "decline_slippage", None, "secondary"),
+        ("1. Smart-DCA 2 HBAR · within Tier-1 cap", "approved_dca", None, "primary"),
+        ("2. Tier-2 10 HBAR · above Tier-1 cap", "refer_large", None, "primary"),
+        ("3. Urgent Order · 500 bps slippage", "decline_slippage", None, "secondary"),
     ]
     for idx, (label, hint, regime, btn_type) in enumerate(primary_scenarios):
         with primary_cols[idx]:
@@ -581,7 +580,7 @@ def main() -> None:
 
     # Autonomous cycle: no operator order, the strategist chooses size, slippage, or HOLD.
     if st.button(
-        "4️⃣ Autonomous Cycle — Strategist Decides Size, Slippage, or HOLD",
+        "4. Autonomous Cycle — Strategist Decides Size, Slippage, or HOLD",
         use_container_width=True,
         key="auto_btn",
         disabled=live_locked,
@@ -738,7 +737,7 @@ def main() -> None:
                 dc[2].markdown(f"**Execution Blocked:** `0 HBAR moved`  \n{rule_summary}")
 
     # Compact R1–R7 Deterministic Policy Legend (collapsed by default so Start Here stays on screen)
-    legend_title = "📋 Deterministic Guardrail Policy Legend (R1–R7 · Exact Integer Base Units)"
+    legend_title = "Deterministic Guardrail Policy Legend (R1–R7 · Exact Integer Base Units)"
     with st.expander(legend_title, expanded=False):
         max_slip = mandate["max_slippage_bps"]
         max_imp = mandate["max_price_impact_bps"]
@@ -790,13 +789,13 @@ def main() -> None:
         st.markdown("\n".join(legend_rows) + "\n\n" + custody_note)
 
     # Secondary stress tests & custom prompt (collapsed so the result stays above the fold)
-    extra_title = "🧪 Additional Guardrail Stress Tests & Custom Natural-Language Prompt"
+    extra_title = "Additional Guardrail Stress Tests & Custom Natural-Language Prompt"
     with st.expander(extra_title, expanded=False):
         extra_cols = st.columns(3)
         extra_scenarios = [
-            ("🟡 Simulated High-Vol Signal · 2 HBAR", "approved_dca", "HIGH_VOL"),
-            ("🔴 Oversized Order · 30 HBAR", "decline_cap", None),
-            ("🔴 Split Structuring Probe · 4.5 HBAR", "structuring_probe", None),
+            ("Simulated High-Vol Signal · 2 HBAR", "approved_dca", "HIGH_VOL"),
+            ("Oversized Order · 30 HBAR", "decline_cap", None),
+            ("Split Structuring Probe · 4.5 HBAR", "structuring_probe", None),
         ]
         for idx, (label, hint, regime) in enumerate(extra_scenarios):
             with extra_cols[idx]:
@@ -868,11 +867,11 @@ def main() -> None:
     total_pending = len(pending_live) + len(pending_sim)
     _render_heartbeat_panel()
     st.divider()
-    st.subheader(f"🔐 Guardian HITL Approval Queue ({total_pending} Pending)")
+    st.subheader(f"Guardian HITL Approval Queue ({total_pending} Pending)")
     if total_pending == 0:
         st.caption(
             "No pending Hedera ScheduleCreate proposals yet. Run "
-            "**2️⃣ Tier-2 10 HBAR** above (Dry-Run or Live); an order that is referred appears here."
+            "**2. Tier-2 10 HBAR** above (Dry-Run or Live); an order that is referred appears here."
         )
     else:
         if pending_live:
@@ -901,7 +900,7 @@ def main() -> None:
                         f"{reason_line}"
                     )
                     if c2.button(
-                        "✍️ Guardian Co-Sign",
+                        "Guardian Co-Sign",
                         key=f"sign_{sched_id}",
                         use_container_width=True,
                         type="primary",
@@ -939,7 +938,7 @@ def main() -> None:
                     f"({mandate_info['guardian_hashscan_url']})) co-signature._"
                 )
                 c2.button(
-                    "✍️ Co-Sign (Live + PIN)",
+                    "Co-Sign (Live + PIN)",
                     key=f"sim_sign_{sim_cyc['cycle_id']}",
                     use_container_width=True,
                     disabled=True,
@@ -949,22 +948,22 @@ def main() -> None:
     onchain_total = len(local_cycles) + len(hcs_cycles)
     dry_count = len(dry_run_cycles)
     ledger_tab_label = (
-        f"📜 Cycle Decision Ledger ({onchain_total} On-Chain · {dry_count} Dry-Run)"
+        f"Cycle Decision Ledger ({onchain_total} On-Chain · {dry_count} Dry-Run)"
         if dry_count
-        else f"📜 Cycle Decision Ledger ({onchain_total})"
+        else f"Cycle Decision Ledger ({onchain_total})"
     )
     st.divider()
     tab_ledger, tab_hcs = st.tabs(
         [
             ledger_tab_label,
-            "⛓️ Live On-Chain HCS-14 Consensus Stream (Mirror Node)",
+            "Live On-Chain HCS-14 Consensus Stream (Mirror Node)",
         ]
     )
 
     with tab_ledger:
         if onchain_total == 0 and dry_count == 0:
             st.info(
-                "No cycles recorded yet on this topic. Run **1️⃣ Smart-DCA** above to create "
+                "No cycles recorded yet on this topic. Run **1. Smart-DCA** above to create "
                 "your first audited decision."
             )
 
@@ -1112,13 +1111,13 @@ def main() -> None:
                     mhash_tag = _fmt_mandate_hash_tag(
                         payload.get("mandate_hash"), mandate_hash_short
                     )
-                    label = f"Seq #{seq} · 🪪 HCS-14 Identity Manifest · {ts_utc}"
+                    label = f"Seq #{seq} · HCS-14 Identity Manifest · {ts_utc}"
                 elif payload.get("event") == "GUARDIAN_SCHEDULE_EXECUTED":
                     mhash_tag = _fmt_mandate_hash_tag(
                         payload.get("mandate_hash"), mandate_hash_short
                     )
                     label = (
-                        f"Seq #{seq} · ✍️ Guardian Schedule Executed · "
+                        f"Seq #{seq} · Guardian Schedule Executed · "
                         f"`{payload.get('cycle_id')}` · {ts_utc}"
                     )
                 else:
@@ -1166,7 +1165,7 @@ def main() -> None:
                         st.json(payload)
 
     # Admin footer (PIN-gated HCS-14 publish tucked safely out of main judge flow)
-    with st.expander("⚙️ Operator Utilities (PIN-Protected)", expanded=False):
+    with st.expander("Operator Utilities (PIN-Protected)", expanded=False):
         st.caption(
             "Re-publish the HCS-14 Universal Agent ID & Mandate Manifest onto the HCS Topic."
         )
