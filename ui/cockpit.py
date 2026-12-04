@@ -158,6 +158,8 @@ def _inject_clean_chrome_css() -> None:
         header[data-testid="stHeader"] {height: 0.5rem; background: transparent;}
         .block-container {padding-top: 1.25rem; padding-bottom: 2rem;}
         .sd-nowrap {white-space: nowrap; font-size: 0.92rem;}
+        /* The "Press Enter to submit form" hint overlaps long instructions. */
+        [data-testid="InputInstructions"] {display: none;}
         </style>
         """,
         unsafe_allow_html=True,
@@ -238,7 +240,7 @@ def _render_rule_verdict_summary(
     )
     reason_txt = f" — **{reason}**" if reason else ""
     secondary = [r for r in all_rules if r != primary]
-    sec_txt = f" _(secondary: {', '.join(secondary)})_" if secondary else ""
+    sec_txt = f" _(also raised, lower precedence: {', '.join(secondary)})_" if secondary else ""
     return f"**Primary:** `{primary}`{reason_txt}{sec_txt}" if primary else "—"
 
 
@@ -488,6 +490,7 @@ def main() -> None:
             _fmt_hbar(agent_b["hbar_tinybars"]),
             delta=f"{_fmt_hbar(usable_float)} usable",
             delta_color="off",
+            delta_arrow="off",  # it is a portion of the balance, not a change in it
             help="The agent keeps 1 HBAR for gas, so this is what a Tier-1 trade can spend.",
         )
         bal[1].metric("Agent SAUCE Balance", _fmt_sauce(agent_b["sauce_base_units"]))
@@ -599,8 +602,9 @@ def main() -> None:
     # Say what each order normally produces, and when live state changes that.
     window_left = max(0, int(roll_cap) - rolling_24h)
     st.caption(
-        "With budget available these produce `APPROVED`, `REFER` to the Guardian, and `DECLINED` "
-        "by R3. Outcomes follow live balances and the 24h window "
+        "With budget available, orders 1–3 produce `APPROVED`, `REFER` to the Guardian, and "
+        "`DECLINED` by R3; in 4 the strategist decides. Outcomes follow live balances and the "
+        "24h window "
         f"(`{_fmt_hbar(window_left)}` left of `{_fmt_hbar(int(roll_cap))}`)."
     )
     if window_left < 1_000_000_000:
@@ -1063,7 +1067,7 @@ def main() -> None:
                         regime=item.get("regime"),
                     )
                     reason_txt = f" — **{reason}**" if reason else ""
-                    sec_txt = f" _(secondary: {', '.join(sec)})_" if sec else ""
+                    sec_txt = f" _(also raised: {', '.join(sec)})_" if sec else ""
                     rule_line = f"**Primary:** `{prim}`{reason_txt}{sec_txt}"
                 else:
                     rule_line = "All R1–R7 checks passed"

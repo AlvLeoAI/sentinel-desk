@@ -256,7 +256,10 @@ def test_cockpit_ui_shows_holds_window_state_and_pool_facts_accurately(tmp_path:
         labels = [b.label for b in at.button]
         assert not any("REFER → HITL" in label or "DECLINED R" in label for label in labels)
         assert any(s.value == "🚀 Start Here — Guided Demo Flow" for s in at.subheader)
-        assert "Outcomes follow live balances and the 24h window" in texts(at)
+        note = texts(at)
+        assert "Outcomes follow live balances and the 24h window" in note
+        # The note accounts for all four buttons, not three.
+        assert "orders 1–3 produce" in note and "in 4 the strategist decides" in note
         assert any(str(m.delta).endswith("HBAR usable") for m in at.metric)
 
         # A simulated trade is not shown as two competing statuses.
