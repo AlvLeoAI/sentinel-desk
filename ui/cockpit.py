@@ -261,7 +261,7 @@ def _render_rule_verdict_summary(
         regime=regime,
     )
     reason_txt = f" — **{reason}**" if reason else ""
-    secondary = [r for r in all_rules if r != primary]
+    secondary = list(dict.fromkeys(r for r in all_rules if r != primary))
     sec_txt = f" _(also raised, lower precedence: {', '.join(secondary)})_" if secondary else ""
     return f"**Primary:** `{primary}`{reason_txt}{sec_txt}" if primary else "—"
 
@@ -767,8 +767,15 @@ def main() -> None:
                 )
             elif rec.get("swap_result"):
                 swap = rec["swap_result"]
+                sched = rec.get("schedule_result")
+                sched_prefix = (
+                    f"**Guardian Co-Signed** [`{sched['schedule_id']}`]({sched['hashscan_url']}) "
+                    "· "
+                    if sched and rec.get("schedule_sign_result")
+                    else ""
+                )
                 outcome = (
-                    f"**SaucerSwap V1 Execution:** `{swap['status']}` · "
+                    f"{sched_prefix}**SaucerSwap V1 Execution:** `{swap['status']}` · "
                     f"{_tx_md('Swap Tx', swap['tx_hash'])}"
                 )
             elif rec.get("schedule_result"):
@@ -985,6 +992,8 @@ def main() -> None:
                                 {"guardian_pin": g_pin},
                             )
                         if code == 200:
+                            st.session_state["last_result"] = signed
+                            st.session_state.pop("last_error", None)
                             st.success(
                                 f"Schedule `{sched_id}` co-signed & swap executed! "
                                 f"[View Swap on HashScan]"
@@ -1138,7 +1147,7 @@ def main() -> None:
             with st.expander(header):
                 c1, c2, c3 = st.columns(3)
                 prim = item.get("primary_rule")
-                sec = [r for r in (item.get("rules") or []) if r != prim]
+                sec = list(dict.fromkeys(r for r in (item.get("rules") or []) if r != prim))
                 if prim:
                     reason = _quantitative_rule_reason(
                         prim,

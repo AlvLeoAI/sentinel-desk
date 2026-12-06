@@ -239,6 +239,13 @@ class SentinelOrchestrator:
             cid = str(item.get("cycle_id") or "")
             if not cid or cid in seen:
                 continue
+            state_raw = str(item.get("state") or "")
+            if state_raw not in (
+                CycleState.SETTLED.value,
+                CycleState.SCHEDULE_EXECUTED.value,
+                CycleState.UNKNOWN.value,
+            ):
+                continue
             verdict_raw = str(item.get("verdict") or "")
             if verdict_raw not in (Verdict.APPROVED.value, Verdict.REFER.value):
                 continue

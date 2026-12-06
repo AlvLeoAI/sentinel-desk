@@ -369,3 +369,64 @@ async def test_cosign_revalidates_r3_blocks_when_pool_shifts_below_min_out(
             guardian_pin=orch.settings.demo_guardian_pin,
         )
     assert sched_id not in orch.execution.signed_schedules  # type: ignore[attr-defined]
+
+
+async def test_unexecuted_hcs_scheduled_proposals_do_not_consume_24h_r5_budget(
+    tmp_path: Path,
+) -> None:
+    """Unsigned/expired SCHEDULED messages on HCS must never permanently consume 24h R5 spend."""
+    orch = _make_orchestrator(tmp_path)
+    recent_ts = FIXED_NOW - timedelta(minutes=20)
+    msgs = [
+        {
+            "sequence_number": 23,
+            "consensus_timestamp": f"{int(recent_ts.timestamp()) + 10}.000000000",
+            "payload": {
+                "p": "sentinel-desk-audit-v1",
+                "cycle_id": "cyc-unsigned-2",
+                "verdict": "REFER",
+                "state": "SCHEDULED",
+                "amount_in": 2_000_000_000,  # 20 HBAR unsigned
+                "schedule_id": "0.0.11755748",
+                "rules": ["R7_HITL_ESCALATION"],
+            },
+        },
+        {
+            "sequence_number": 22,
+            "consensus_timestamp": f"{int(recent_ts.timestamp()) + 5}.000000000",
+            "payload": {
+                "p": "sentinel-desk-audit-v1",
+                "cycle_id": "cyc-unsigned-1",
+                "verdict": "REFER",
+                "state": "SCHEDULED",
+                "amount_in": 2_000_000_000,  # 20 HBAR unsigned
+                "schedule_id": "0.0.11755730",
+                "rules": ["R7_HITL_ESCALATION"],
+            },
+        },
+        {
+            "sequence_number": 21,
+            "consensus_timestamp": f"{int(recent_ts.timestamp())}.000000000",
+            "payload": {
+                "p": "sentinel-desk-audit-v1",
+                "cycle_id": "cyc-executed-1",
+                "event": "GUARDIAN_SCHEDULE_EXECUTED",
+                "verdict": "REFER",
+                "state": "SCHEDULE_EXECUTED",
+                "amount_in": 1_000_000_000,  # 10 HBAR actually executed
+                "schedule_id": "0.0.11755695",
+                "swap_tx": "0x" + "cd" * 32,
+            },
+        },
+    ]
+
+    async def history_since(_topic: str, *, since_utc: datetime, max_pages: int = 20):
+        _ = (since_utc, max_pages)
+        return msgs
+
+    orch.mirror_node.fetch_topic_messages_since = history_since  # type: ignore[attr-defined]
+    recent = await orch.list_merged_recent_swaps(
+        token_in="0.0.15058", since_utc=FIXED_NOW - timedelta(hours=24)
+    )
+    assert [s.cycle_id for s in recent] == ["cyc-executed-1"]
+    assert sum(s.amount_in_base_units for s in recent) == 1_000_000_000  # 10 HBAR, not 50 HBAR

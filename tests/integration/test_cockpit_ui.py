@@ -487,3 +487,60 @@ def test_cockpit_ui_displays_clear_r6_threshold_and_simulated_structuring_stress
         assert "DECLINED" in header
         assert "R6_POSSIBLE_STRUCTURING" in header
         assert any("Simulated 24h history" in c.value for c in at.caption)
+
+
+def test_cockpit_ui_refreshes_result_card_after_guardian_cosign_and_deduplicates_r7(
+    tmp_path: Path,
+) -> None:
+    from ui.cockpit import _render_rule_verdict_summary
+
+    # Deduplication check: duplicate R7 findings (size + HIGH_VOL) appear once in secondary list
+    summary = _render_rule_verdict_summary(
+        {
+            "verdict": "DECLINED",
+            "primary_rule": "R5_ROLLING_WINDOW_CAP",
+            "findings": [
+                {"rule_id": "R5_ROLLING_WINDOW_CAP", "detail": "cap"},
+                {"rule_id": "R7_HITL_ESCALATION", "detail": "size"},
+                {"rule_id": "R7_HITL_ESCALATION", "detail": "HIGH_VOL"},
+            ],
+        },
+        proposal={"amount_in_base_units": 2_000_000_000, "max_slippage_bps": 100},
+        mandate={
+            "max_slippage_bps": 150,
+            "hard_per_trade_limit_base_units": 2_500_000_000,
+            "rolling_window_limit_base_units": 5_000_000_000,
+            "auto_approve_limit_base_units": 500_000_000,
+        },
+    )
+    assert summary.count("R7_HITL_ESCALATION") == 1
+
+    # End-to-end live co-sign check: result card updates from SCHEDULED to SCHEDULE_EXECUTED
+    settings = SentinelSettings(
+        hedera_network="mock",
+        llm_mode="fake",
+        db_path=str(tmp_path / "ui_cosign_refresh.sqlite3"),
+        signal_oracle_url="http://testserver/x402/signal",
+        demo_guardian_pin="guard-pin",
+    )
+    client = TestClient(create_app(settings=settings))
+    get_fn, post_fn = _patch_httpx_to_testclient(client)
+
+    with patch("httpx.get", side_effect=get_fn), patch("httpx.post", side_effect=post_fn):
+        at = AppTest.from_file(COCKPIT_PATH, default_timeout=15)
+        at.run()
+        assert not at.exception
+
+        next(b for b in at.button if "Tier-2 10 HBAR" in b.label).click().run()
+        assert not at.exception
+        pre_header = next(i.value for i in at.info if "Cycle `cyc-" in i.value)
+        assert "State: `SCHEDULED`" in pre_header
+
+        pin_box = next(t for t in at.text_input if "Guardian Co-Sign PIN" in t.label)
+        pin_box.set_value("guard-pin").run()
+        next(b for b in at.button if b.label == "Guardian Co-Sign").click().run()
+        assert not at.exception
+
+        post_header = next(i.value for i in at.info if "Cycle `cyc-" in i.value)
+        assert "State: `SCHEDULE_EXECUTED`" in post_header
+        assert any("Guardian Co-Signed" in c.value for c in at.caption)
