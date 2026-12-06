@@ -430,3 +430,46 @@ async def test_unexecuted_hcs_scheduled_proposals_do_not_consume_24h_r5_budget(
     )
     assert [s.cycle_id for s in recent] == ["cyc-executed-1"]
     assert sum(s.amount_in_base_units for s in recent) == 1_000_000_000  # 10 HBAR, not 50 HBAR
+
+
+async def test_cosign_persists_unknown_and_counts_r5_if_swap_raises_after_schedule_sign(
+    tmp_path: Path,
+) -> None:
+    """If execute_swap raises after ScheduleSign succeeds, SQLite stays UNKNOWN and R5 counts it."""
+    orch = _make_orchestrator(tmp_path)
+    referred = await orch.run_cycle(
+        idempotency_key="post-sign-crash",
+        scenario_hint="refer_large",
+    )
+    assert referred.record.state == CycleState.SCHEDULED
+    assert referred.record.schedule_result is not None
+    sched_id = referred.record.schedule_result.schedule_id
+
+    async def exploding_swap(**_kwargs):
+        raise InfrastructureUnavailableError("Hashio RPC dropped", dependency="saucerswap")
+
+    orch.execution.execute_swap = exploding_swap  # type: ignore[method-assign]
+
+    with pytest.raises(InfrastructureUnavailableError, match="Hashio RPC dropped"):
+        await orch.guardian_approve_schedule(
+            schedule_id=sched_id,
+            guardian_pin=orch.settings.demo_guardian_pin,
+        )
+
+    saved = orch.ledger.get_cycle_by_schedule_id(sched_id)
+    assert saved is not None
+    assert saved.state == CycleState.UNKNOWN
+    assert saved.schedule_sign_result is not None
+
+    # Spend is counted fail-closed in R5 and the schedule cannot be re-signed
+    recent = await orch.list_merged_recent_swaps(
+        token_in="0.0.15058", since_utc=FIXED_NOW - timedelta(hours=24)
+    )
+    assert [s.cycle_id for s in recent] == [referred.record.cycle_id]
+    assert sum(s.amount_in_base_units for s in recent) == 1_000_000_000
+
+    with pytest.raises(ScheduleApprovalError, match="UNKNOWN, not SCHEDULED"):
+        await orch.guardian_approve_schedule(
+            schedule_id=sched_id,
+            guardian_pin=orch.settings.demo_guardian_pin,
+        )

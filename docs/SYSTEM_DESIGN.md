@@ -9,7 +9,7 @@ Every claim below carries one of three labels, so a reader can tell evidence fro
 | Label | Meaning |
 | :--- | :--- |
 | **Verified** | Observed on Hedera Testnet or against a live service, with the transaction or measurement cited |
-| **Tested** | Covered by the offline suite (152 test cases, no network) but not exercised live |
+| **Tested** | Covered by the offline suite (153 test cases, no network) but not exercised live |
 | **Planned** | Not built. Listed so the gap is visible |
 
 ---
@@ -60,7 +60,7 @@ Design choices follow this order, worst first:
 | Cycle latency | 14.5–20 s end to end with Gemini 4 Neon; about 4 s of that is non-LLM reads | 9 Dry-Run cycles, local and public |
 | Heartbeat punctuality | Tick executed 0.06 s after its scheduled consensus time | [schedule `0.0.11729023`](https://hashscan.io/testnet/schedule/0.0.11729023) |
 | Cost per cycle | `0.01 HBAR` signal, Hedera fees for 2–7 transactions, one model call | Model cost is an estimate (1–2 US cents), not read from billing |
-| Offline suite | 152 cases in about 9 s, sockets blocked | CI on every push |
+| Offline suite | 153 cases in about 9 s, sockets blocked | CI on every push |
 | Spend bounds | Tier-1 `5 HBAR`, per-trade `25 HBAR`, rolling 24h `50 HBAR`, slippage `150 bps`, impact `200 bps` | `config.py` defaults |
 
 Nothing here has been load tested. Every figure comes from one desk run by one operator.
@@ -185,7 +185,7 @@ In this deployment both keys are environment variables of the same service behin
 
 ### 5.1 Offline suite
 
-152 cases, no network, about 9 s, on every push with `ruff` and `mypy --strict` on `domain/`.
+153 cases, no network, about 9 s, on every push with `ruff` and `mypy --strict` on `domain/`.
 
 | Level | What it covers |
 | :--- | :--- |

@@ -697,6 +697,18 @@ class SentinelOrchestrator:
                 now_utc=now_utc,
             )
 
+            # Write-ahead fail-closed persistence: once ScheduleSign succeeds on Hedera,
+            # funds have left the Vault. Persist UNKNOWN immediately so any subsequent swap
+            # or HCS exception (or process crash) cannot leave the row in SCHEDULED or drop
+            # the spend from R5.
+            post_sign_record = record.model_copy(
+                update={
+                    "state": CycleState.UNKNOWN,
+                    "schedule_sign_result": sign_res,
+                }
+            )
+            self.ledger.save_cycle_record(post_sign_record)
+
             # Allow scheduled Vault -> Agent tranche transfer to finalize on Hedera consensus
             # before the low-float Agent sub-account submits the Tier-2 SaucerSwap EVM tx.
             if self.settings.hedera_network == "testnet":
@@ -717,6 +729,14 @@ class SentinelOrchestrator:
                 if swap_res.status == "SETTLED"
                 else CycleState.UNKNOWN
             )
+            post_swap_record = post_sign_record.model_copy(
+                update={
+                    "state": new_state,
+                    "swap_result": swap_res,
+                }
+            )
+            self.ledger.save_cycle_record(post_swap_record)
+
             hcs_res = await self.hcs_anchor.anchor_decision(
                 cycle_id=record.cycle_id,
                 agent_uaid=record.agent_uaid,
@@ -738,11 +758,8 @@ class SentinelOrchestrator:
                 exec_status = ExecutionStatus.DEGRADED
                 warnings.append("HCS_ANCHOR_PENDING_RETRY")
 
-            updated = record.model_copy(
+            updated = post_swap_record.model_copy(
                 update={
-                    "state": new_state,
-                    "swap_result": swap_res,
-                    "schedule_sign_result": sign_res,
                     "hcs_anchor": hcs_res,
                 }
             )
