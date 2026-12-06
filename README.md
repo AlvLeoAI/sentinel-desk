@@ -10,17 +10,6 @@
 
 > Built from scratch for **ETHGlobal Agentic Markets** (Dec 3–6, 2026) targeting Hedera's **Smartest DeFi Agent** track.
 
-## Live Public Deployment (Google Cloud Run · `us-central1`)
-
-- **Interactive SentinelDesk Cockpit (UI — Zero Secrets):** https://sentinel-desk-ui-215088453665.us-central1.run.app
-  - Defaults to **🧪 Dry-Run Simulation Mode** (live Hedera Mirror Node + live SaucerSwap V1 reserves + live Gemini ADK + deterministic `R1–R7` with **0 HBAR spent** and zero PIN required).
-  - Live Testnet settlement, HCS-14 publishing, and Guardian `ScheduleSign` co-signing are **PIN-gated & rate-limited** so public visitors cannot drain Testnet funds.
-- **FastAPI Control Plane & OpenAPI Docs:** https://sentinel-desk-api-215088453665.us-central1.run.app/docs
-- **Live Readiness Probe:** https://sentinel-desk-api-215088453665.us-central1.run.app/health/ready
-- **Public Blocky402 HTTP `402` Signal Endpoint:** `POST https://sentinel-desk-api-215088453665.us-central1.run.app/x402/signal` *(self-hosted x402 resource server paying dedicated vendor `0.0.11719837` via Blocky402 `feePayer: 0.0.7162784`)*
-
----
-
 ## Why SentinelDesk Exists
 
 Most hackathon DeFi agents hand raw wallet keys straight to an LLM calling `swap()`. One hallucinated amount, thin-liquidity slippage spike, or prompt-injected trade instruction causes irreversible on-chain loss.
