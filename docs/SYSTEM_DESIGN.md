@@ -1,9 +1,5 @@
 # System Design — SentinelDesk (As Built)
 
-> **What this is:** a description of the system as it exists at the end of Dec 4, 2026, not a plan.
-> The original pre-build spec is [`specs/01-architecture.md`](specs/01-architecture.md); a one-page
-> summary is in [`PROJECT_WORKSHEET.md`](PROJECT_WORKSHEET.md).
-
 Every claim below carries one of three labels, so a reader can tell evidence from intent:
 
 | Label | Meaning |
