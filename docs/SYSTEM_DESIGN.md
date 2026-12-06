@@ -9,7 +9,7 @@ Every claim below carries one of three labels, so a reader can tell evidence fro
 | Label | Meaning |
 | :--- | :--- |
 | **Verified** | Observed on Hedera Testnet or against a live service, with the transaction or measurement cited |
-| **Tested** | Covered by the offline suite (147 test cases, no network) but not exercised live |
+| **Tested** | Covered by the offline suite (150 test cases, no network) but not exercised live |
 | **Planned** | Not built. Listed so the gap is visible |
 
 ---
@@ -60,7 +60,7 @@ Design choices follow this order, worst first:
 | Cycle latency | 14.5–20 s end to end with Gemini 4 Neon; about 4 s of that is non-LLM reads | 9 Dry-Run cycles, local and public |
 | Heartbeat punctuality | Tick executed 0.06 s after its scheduled consensus time | [schedule `0.0.11729023`](https://hashscan.io/testnet/schedule/0.0.11729023) |
 | Cost per cycle | `0.01 HBAR` signal, Hedera fees for 2–7 transactions, one model call | Model cost is an estimate (1–2 US cents), not read from billing |
-| Offline suite | 147 cases in about 9 s, sockets blocked | CI on every push |
+| Offline suite | 150 cases in about 9 s, sockets blocked | CI on every push |
 | Spend bounds | Tier-1 `5 HBAR`, per-trade `25 HBAR`, rolling 24h `50 HBAR`, slippage `150 bps`, impact `200 bps` | `config.py` defaults |
 
 Nothing here has been load tested. Every figure comes from one desk run by one operator.
@@ -176,7 +176,8 @@ In this deployment both keys are environment variables of the same service behin
 **Known gaps here.**
 - **Nothing drains `hcs_outbox`.** A queued audit message stays queued; `/health/ready` reports the count but no worker re-submits it (Planned).
 - **Cold-start spend history has a ceiling.** After a restart the rolling 24h spend is rebuilt from the audit topic by time window, paging through every message. Beyond 2,000 messages in the window the read is refused and the cycle fails with `503` rather than rule on a partial history. Heartbeat ticks share the topic, so a separate tick topic is the way to raise that ceiling (Planned).
-- **Single writer.** One instance and one SQLite file; concurrency rests on `BEGIN IMMEDIATE` reservations, not on a design for parallel desks.
+- **Single writer.** One instance and one SQLite file; concurrency rests on `BEGIN IMMEDIATE` reservations and an in-process `asyncio.Lock` serializing `/sign` co-sign revalidation (`R1` + live-pool `R3` + rolling 24h `R5`) — a single-instance assumption (`max-instances=1`); in a multi-instance setup, a database-level lock or an atomic transaction would be required.
+- **Two-step Tier-2 swap revert gap.** After `ScheduleSign` releases a Vault tranche to the Agent, if the downstream SaucerSwap swap reverts, funds remain on the Agent until swept back (mitigated pre-sign by live-pool `R3` re-quoting; eliminated atomically by Roadmap item #2, HIP-1215 scheduled contract calls).
 
 ---
 
@@ -184,7 +185,7 @@ In this deployment both keys are environment variables of the same service behin
 
 ### 5.1 Offline suite
 
-147 cases, no network, about 9 s, on every push with `ruff` and `mypy --strict` on `domain/`.
+150 cases, no network, about 9 s, on every push with `ruff` and `mypy --strict` on `domain/`.
 
 | Level | What it covers |
 | :--- | :--- |
@@ -272,3 +273,4 @@ These were found by checking the running system against its own claims. Each is 
 | The first tick lookup failed | The Mirror Node had not indexed the new schedule | "Not indexed yet" is treated as "not executed yet" |
 | Audit retries are never sent | `hcs_outbox` has no worker | **Open** |
 | Cold-start history could undercount spend | Only the last 25 topic messages were read, and a failed read counted as zero | The topic is paged by time window; a failed or oversized read fails the cycle |
+| Co-sign TOCTOU gap between proposal and signing | `/sign` checked only the Guardian PIN and `SCHEDULED` state, allowing queued schedules to exceed `R5`, run under a revoked mandate (`R1`), or hit a shifted pool (`R3`) | `/sign` revalidates `R1`, live-pool `R3` (impact + `min_out` drift), and 24h `R5` under a single-instance lock before `ScheduleSign`, blocking with `403` before Vault funds move |

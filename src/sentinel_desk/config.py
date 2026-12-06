@@ -87,6 +87,7 @@ class SentinelSettings(BaseSettings):
     # Default mandate parameters (exact integer tinybars & bps; pinned window for stable hash)
     mandate_valid_from: str = DEFAULT_MANDATE_VALID_FROM
     mandate_valid_until: str = DEFAULT_MANDATE_VALID_UNTIL
+    mandate_revoked: bool = False
     auto_approve_limit_tinybars: int = Field(default=500_000_000, gt=0)  # 5 HBAR
     hard_per_trade_limit_tinybars: int = Field(default=2_500_000_000, gt=0)  # 25 HBAR
     rolling_window_limit_tinybars: int = Field(default=5_000_000_000, gt=0)  # 50 HBAR
@@ -173,4 +174,5 @@ def build_default_mandate(
         max_price_impact_bps=settings.max_price_impact_bps,
         valid_from=datetime.fromisoformat(settings.mandate_valid_from),
         valid_until=datetime.fromisoformat(settings.mandate_valid_until),
+        revoked=settings.mandate_revoked,
     )

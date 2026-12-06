@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 
 from sentinel_desk.domain.models import (
     AllowedPair,
+    BaseUnits,
     GuardrailDecision,
     HistoricalSwap,
     MarketRegime,
@@ -461,3 +462,122 @@ def evaluate_trade_proposal(
         proposal_hash=proposal_hash,
         is_hold=False,
     )
+
+
+def revalidate_scheduled_approval(
+    *,
+    mandate: TradeMandate,
+    pool: PoolSnapshot,
+    proposal: TradeProposal,
+    quoted_min_amount_out_base_units: BaseUnits,
+    recent_swaps: Sequence[HistoricalSwap],
+    now_utc: datetime,
+) -> tuple[RuleFinding, ...]:
+    """Re-evaluate R1, live-pool R3 (impact & min_out drift), and 24h R5 before ScheduleSign.
+
+    Closes the TOCTOU gap between proposal creation and Guardian co-signing (up to 30 minutes).
+    Returns an empty tuple if execution is still within policy; otherwise returns blocking
+    DECLINED findings so /sign rejects with HTTP 403 before releasing Vault funds.
+    """
+    findings: list[RuleFinding] = []
+
+    # R1: Mandate must still be active and unrevoked at signing time
+    if mandate.revoked:
+        findings.append(
+            RuleFinding(
+                rule_id=RuleId.R1_MANDATE_ACTIVE,
+                outcome="DECLINED",
+                detail="Mandate has been revoked since proposal creation.",
+            )
+        )
+    if now_utc < mandate.valid_from or now_utc >= mandate.valid_until:
+        findings.append(
+            RuleFinding(
+                rule_id=RuleId.R1_MANDATE_ACTIVE,
+                outcome="DECLINED",
+                detail=(
+                    f"Mandate is outside active UTC window "
+                    f"[{mandate.valid_from.isoformat()}, {mandate.valid_until.isoformat()})."
+                ),
+            )
+        )
+
+    # R3: Re-quote against current pool reserves so stale quotes / shifted pools block before
+    # Vault funds are released to the hot agent account.
+    fresh_expected_out = quote_constant_product_out(
+        proposal.amount_in_base_units,
+        pool.reserve_in_base_units,
+        pool.reserve_out_base_units,
+    )
+    fresh_min_out = compute_min_amount_out(fresh_expected_out, proposal.max_slippage_bps)
+    fresh_impact_bps = estimate_price_impact_bps(
+        proposal.amount_in_base_units,
+        fresh_expected_out,
+        pool.reserve_in_base_units,
+        pool.reserve_out_base_units,
+    )
+    if proposal.max_slippage_bps > mandate.max_slippage_bps:
+        findings.append(
+            RuleFinding(
+                rule_id=RuleId.R3_MAX_SLIPPAGE_EXCEEDED,
+                outcome="DECLINED",
+                detail=(
+                    f"Proposed slippage {proposal.max_slippage_bps} bps exceeds mandate ceiling "
+                    f"{mandate.max_slippage_bps} bps."
+                ),
+            )
+        )
+    if fresh_impact_bps > mandate.max_price_impact_bps:
+        findings.append(
+            RuleFinding(
+                rule_id=RuleId.R3_MAX_SLIPPAGE_EXCEEDED,
+                outcome="DECLINED",
+                detail=(
+                    f"Current pool price impact {fresh_impact_bps} bps exceeds ceiling "
+                    f"{mandate.max_price_impact_bps} bps at signing time."
+                ),
+            )
+        )
+    if fresh_expected_out == 0 or fresh_min_out == 0:
+        findings.append(
+            RuleFinding(
+                rule_id=RuleId.R3_MAX_SLIPPAGE_EXCEEDED,
+                outcome="DECLINED",
+                detail="Current pool reserves yield zero expected or minimum output.",
+            )
+        )
+    elif fresh_expected_out < quoted_min_amount_out_base_units:
+        findings.append(
+            RuleFinding(
+                rule_id=RuleId.R3_MAX_SLIPPAGE_EXCEEDED,
+                outcome="DECLINED",
+                detail=(
+                    f"Pool shifted since proposal: fresh quote {fresh_expected_out} is below "
+                    f"quoted min_out floor {quoted_min_amount_out_base_units}; refusing "
+                    "ScheduleSign before releasing Vault funds."
+                ),
+            )
+        )
+
+    # R5: Re-check rolling 24h cumulative spend against all swaps executed so far
+    in_window = _window_swaps(
+        recent_swaps,
+        token_in=proposal.token_in,
+        now_utc=now_utc,
+        window_seconds=mandate.rolling_window_seconds,
+    )
+    rolling_total = sum(s.amount_in_base_units for s in in_window) + proposal.amount_in_base_units
+    if rolling_total > mandate.rolling_window_limit_base_units:
+        findings.append(
+            RuleFinding(
+                rule_id=RuleId.R5_ROLLING_WINDOW_CAP,
+                outcome="DECLINED",
+                detail=(
+                    f"Rolling 24h spend {rolling_total} would exceed limit "
+                    f"{mandate.rolling_window_limit_base_units} across "
+                    f"{len(in_window) + 1} trades."
+                ),
+            )
+        )
+
+    return tuple(findings)

@@ -382,3 +382,91 @@ def test_live_cycle_rejects_simulate_prior_structuring_before_any_spend(tmp_path
         assert live_rejected.status_code == 400
         assert live_rejected.json()["error_code"] == "SIMULATION_ONLY_PARAMETER"
         assert app.state.orchestrator.ledger.list_cycles(limit=10) == ()
+
+
+def test_cosign_revalidates_r5_blocks_third_20_hbar_schedule_with_403(tmp_path: Path) -> None:
+    """Three 20 HBAR schedules queued at 0 spend: first two sign (40 HBAR), 3rd blocked by R5."""
+    from sentinel_desk.domain.models import TradeAction, TradeProposal
+
+    settings = SentinelSettings(
+        hedera_network="mock",
+        llm_mode="fake",
+        db_path=str(tmp_path / "api_cosign_r5.sqlite3"),
+        max_cycles_per_minute=20,
+    )
+    app = create_app(settings=settings)
+
+    class TwentyHbarStrategist:
+        async def propose_trade(self, *, pool, signal, **_kwargs) -> TradeProposal:
+            return TradeProposal(
+                action=TradeAction.SWAP,
+                token_in=pool.token_in,
+                token_out=pool.token_out,
+                router_id=pool.router_id,
+                amount_in_base_units=2_000_000_000,  # 20 HBAR (<= 25 R4, > 5 Tier-1 -> REFER)
+                max_slippage_bps=100,
+                thesis=f"20 HBAR strategic rebalance citing {signal.signal_id}.",
+                cited_signal_id=signal.signal_id,
+            )
+
+    app.state.orchestrator.strategist = TwentyHbarStrategist()
+    with TestClient(app) as client:
+        schedule_ids: list[str] = []
+        for idx in range(3):
+            resp = client.post(
+                "/api/v1/cycles/run",
+                json={"idempotency_key": f"r5-toctou-{idx}", "scenario_hint": "refer_large"},
+            )
+            assert resp.status_code == 200
+            rec = resp.json()["record"]
+            assert rec["state"] == "SCHEDULED"
+            assert rec["decision"]["verdict"] == "REFER"
+            schedule_ids.append(rec["schedule_result"]["schedule_id"])
+
+        for sched_id in schedule_ids[:2]:
+            signed = client.post(
+                f"/api/v1/schedules/{sched_id}/sign",
+                json={"guardian_pin": settings.demo_guardian_pin},
+            )
+            assert signed.status_code == 200
+            assert signed.json()["record"]["state"] == "SCHEDULE_EXECUTED"
+
+        blocked = client.post(
+            f"/api/v1/schedules/{schedule_ids[2]}/sign",
+            json={"guardian_pin": settings.demo_guardian_pin},
+        )
+        assert blocked.status_code == 403
+        body = blocked.json()
+        assert body["error_code"] == "SCHEDULE_APPROVAL_DENIED"
+        assert "R5_ROLLING_WINDOW_CAP" in body["message"]
+        assert schedule_ids[2] not in app.state.orchestrator.execution.signed_schedules
+
+
+def test_cosign_revalidates_r1_blocks_revoked_mandate_with_403(tmp_path: Path) -> None:
+    """If the mandate is revoked between proposal creation and signing, /sign returns 403 R1."""
+    settings = SentinelSettings(
+        hedera_network="mock",
+        llm_mode="fake",
+        db_path=str(tmp_path / "api_cosign_r1.sqlite3"),
+    )
+    app = create_app(settings=settings)
+    with TestClient(app) as client:
+        referred = client.post(
+            "/api/v1/cycles/run",
+            json={"idempotency_key": "r1-toctou-1", "scenario_hint": "refer_large"},
+        )
+        assert referred.status_code == 200
+        sched_id = referred.json()["record"]["schedule_result"]["schedule_id"]
+
+        # Revoke the mandate before the Guardian signs
+        app.state.orchestrator.settings.mandate_revoked = True
+
+        blocked = client.post(
+            f"/api/v1/schedules/{sched_id}/sign",
+            json={"guardian_pin": settings.demo_guardian_pin},
+        )
+        assert blocked.status_code == 403
+        body = blocked.json()
+        assert body["error_code"] == "SCHEDULE_APPROVAL_DENIED"
+        assert "R1_MANDATE_ACTIVE" in body["message"]
+        assert sched_id not in app.state.orchestrator.execution.signed_schedules

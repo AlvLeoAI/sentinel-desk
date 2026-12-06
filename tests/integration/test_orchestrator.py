@@ -343,3 +343,29 @@ async def test_dry_run_simulate_prior_structuring_triggers_r6_without_persisting
     assert "DRY_RUN_NO_ONCHAIN_SPEND" in env.warnings
     assert "SIMULATED_PRIOR_SWAPS_FOR_R6" in env.warnings
     assert orch.ledger.list_cycles(limit=10) == ()
+
+
+async def test_cosign_revalidates_r3_blocks_when_pool_shifts_below_min_out(
+    tmp_path: Path,
+) -> None:
+    """If pool reserves shift against the quote before signing, /sign blocks before Vault move."""
+    orch = _make_orchestrator(tmp_path)
+    referred = await orch.run_cycle(
+        idempotency_key="r3-toctou-1",
+        scenario_hint="refer_large",
+    )
+    assert referred.record.state == CycleState.SCHEDULED
+    assert referred.record.schedule_result is not None
+    sched_id = referred.record.schedule_result.schedule_id
+
+    # Simulate 5% adverse pool shift between proposal creation and Guardian signing
+    orch.market_oracle.reserve_out = int(  # type: ignore[attr-defined]
+        orch.market_oracle.reserve_out * 0.95  # type: ignore[attr-defined]
+    )
+
+    with pytest.raises(ScheduleApprovalError, match="R3_MAX_SLIPPAGE_EXCEEDED"):
+        await orch.guardian_approve_schedule(
+            schedule_id=sched_id,
+            guardian_pin=orch.settings.demo_guardian_pin,
+        )
+    assert sched_id not in orch.execution.signed_schedules  # type: ignore[attr-defined]

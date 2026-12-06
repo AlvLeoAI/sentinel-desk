@@ -246,9 +246,14 @@ class SqliteLedgerRepository:
                 """,
                 (token_in, Verdict.DECLINED.value, since_utc.isoformat()),
             ).fetchall()
+            executed_states = (
+                CycleState.SETTLED.value,
+                CycleState.SCHEDULE_EXECUTED.value,
+                CycleState.UNKNOWN.value,
+            )
             swaps: list[HistoricalSwap] = []
             for r in rows:
-                if r["state"] == CycleState.DECLINED.value:
+                if r["state"] not in executed_states:
                     continue
                 swaps.append(
                     HistoricalSwap(

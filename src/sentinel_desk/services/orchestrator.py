@@ -17,7 +17,10 @@ from sentinel_desk.domain.errors import (
     ScheduleApprovalError,
     SimulationOnlyParameterError,
 )
-from sentinel_desk.domain.guardrails import evaluate_trade_proposal
+from sentinel_desk.domain.guardrails import (
+    evaluate_trade_proposal,
+    revalidate_scheduled_approval,
+)
 from sentinel_desk.domain.models import (
     CycleState,
     ExecutionStatus,
@@ -79,6 +82,10 @@ class SentinelOrchestrator:
         self.execution = execution
         self.hcs_anchor = hcs_anchor
         self.ledger = ledger
+        # Single-instance assumption (Cloud Run max-instances=1): serializes /sign R1+R3+R5
+        # revalidation and settlement within this process. In a multi-instance setup, a
+        # database-level lock or an atomic transaction would be required.
+        self._guardian_sign_lock = asyncio.Lock()
 
     async def publish_agent_identity(
         self,
@@ -630,73 +637,111 @@ class SentinelOrchestrator:
         if not hmac.compare_digest(guardian_pin, self.settings.demo_guardian_pin):
             raise ScheduleApprovalError("Invalid Guardian approval PIN.")
 
-        record = self.ledger.get_cycle_by_schedule_id(schedule_id)
-        if record is None:
-            raise ScheduleApprovalError(f"No pending SentinelDesk cycle found for {schedule_id}.")
-        if record.state != CycleState.SCHEDULED:
-            raise ScheduleApprovalError(
-                f"Schedule {schedule_id} is in state {record.state.value}, not SCHEDULED."
+        async with self._guardian_sign_lock:
+            record = self.ledger.get_cycle_by_schedule_id(schedule_id)
+            if record is None:
+                raise ScheduleApprovalError(
+                    f"No pending SentinelDesk cycle found for {schedule_id}."
+                )
+            if record.state != CycleState.SCHEDULED:
+                raise ScheduleApprovalError(
+                    f"Schedule {schedule_id} is in state {record.state.value}, not SCHEDULED."
+                )
+
+            now_utc = self.clock.now_utc()
+            # Revalidate R1 (active/unrevoked mandate), R3 (live pool quote & impact), and
+            # R5 (rolling 24h spend cap) immediately before releasing Vault funds via ScheduleSign.
+            mandate = build_default_mandate(self.settings, now_utc)
+            pair = mandate.allowed_pairs[0]
+            fresh_pool = await self.market_oracle.fetch_pool_snapshot(
+                pair.pool_id,
+                pair.router_id,
+                pair.token_in,
+                pair.token_out,
+                now_utc,
+            )
+            window_start = now_utc - timedelta(seconds=mandate.rolling_window_seconds)
+            recent_swaps = tuple(
+                s
+                for s in await self.list_merged_recent_swaps(
+                    token_in=record.proposal.token_in,
+                    since_utc=window_start,
+                )
+                if s.cycle_id != record.cycle_id
+            )
+            blocking = revalidate_scheduled_approval(
+                mandate=mandate,
+                pool=fresh_pool,
+                proposal=record.proposal,
+                quoted_min_amount_out_base_units=record.decision.min_amount_out_base_units,
+                recent_swaps=recent_swaps,
+                now_utc=now_utc,
+            )
+            if blocking:
+                primary = blocking[0]
+                raise ScheduleApprovalError(
+                    f"Co-sign blocked by {primary.rule_id.value} before ScheduleSign: "
+                    f"{primary.detail}"
+                )
+
+            sign_res = await self.execution.guardian_sign_schedule(
+                schedule_id=schedule_id,
+                guardian_account_id=self.settings.guardian_account_id,
+                now_utc=now_utc,
             )
 
-        now_utc = self.clock.now_utc()
-        sign_res = await self.execution.guardian_sign_schedule(
-            schedule_id=schedule_id,
-            guardian_account_id=self.settings.guardian_account_id,
-            now_utc=now_utc,
-        )
+            # Allow scheduled Vault -> Agent tranche transfer to finalize on Hedera consensus
+            # before the low-float Agent sub-account submits the Tier-2 SaucerSwap EVM tx.
+            if self.settings.hedera_network == "testnet":
+                await asyncio.sleep(3.0)
 
-        # Allow scheduled Vault -> Agent tranche transfer to finalize on Hedera consensus
-        # before the low-float Agent sub-account submits the Tier-2 SaucerSwap EVM tx.
-        if self.settings.hedera_network == "testnet":
-            await asyncio.sleep(3.0)
+            # Once Guardian signs & releases tranche on-chain, execute the authorized swap
+            deadline = int(now_utc.timestamp()) + 300
+            swap_res = await self.execution.execute_swap(
+                proposal=record.proposal,
+                min_amount_out_base_units=record.decision.min_amount_out_base_units,
+                deadline_epoch=deadline,
+                cycle_id=record.cycle_id,
+                now_utc=now_utc,
+            )
 
-        # Once Guardian signs & releases tranche on-chain, execute the authorized swap
-        deadline = int(now_utc.timestamp()) + 300
-        swap_res = await self.execution.execute_swap(
-            proposal=record.proposal,
-            min_amount_out_base_units=record.decision.min_amount_out_base_units,
-            deadline_epoch=deadline,
-            cycle_id=record.cycle_id,
-            now_utc=now_utc,
-        )
+            new_state = (
+                CycleState.SCHEDULE_EXECUTED
+                if swap_res.status == "SETTLED"
+                else CycleState.UNKNOWN
+            )
+            hcs_res = await self.hcs_anchor.anchor_decision(
+                cycle_id=record.cycle_id,
+                agent_uaid=record.agent_uaid,
+                payload={
+                    "event": "GUARDIAN_SCHEDULE_EXECUTED",
+                    "verdict": record.decision.verdict.value,
+                    "amount_in": record.proposal.amount_in_base_units,
+                    "mandate_hash": record.mandate_hash[:16],
+                    "schedule_id": schedule_id,
+                    "guardian_sign_tx": sign_res.sign_transaction_id,
+                    "swap_tx": swap_res.tx_hash,
+                    "state": new_state.value,
+                },
+            )
 
-        new_state = (
-            CycleState.SCHEDULE_EXECUTED
-            if swap_res.status == "SETTLED"
-            else CycleState.UNKNOWN
-        )
-        hcs_res = await self.hcs_anchor.anchor_decision(
-            cycle_id=record.cycle_id,
-            agent_uaid=record.agent_uaid,
-            payload={
-                "event": "GUARDIAN_SCHEDULE_EXECUTED",
-                "verdict": record.decision.verdict.value,
-                "amount_in": record.proposal.amount_in_base_units,
-                "mandate_hash": record.mandate_hash[:16],
-                "schedule_id": schedule_id,
-                "guardian_sign_tx": sign_res.sign_transaction_id,
-                "swap_tx": swap_res.tx_hash,
-                "state": new_state.value,
-            },
-        )
+            warnings: list[str] = []
+            exec_status = ExecutionStatus.OK
+            if hcs_res.status == "PENDING_RETRY":
+                exec_status = ExecutionStatus.DEGRADED
+                warnings.append("HCS_ANCHOR_PENDING_RETRY")
 
-        warnings: list[str] = []
-        exec_status = ExecutionStatus.OK
-        if hcs_res.status == "PENDING_RETRY":
-            exec_status = ExecutionStatus.DEGRADED
-            warnings.append("HCS_ANCHOR_PENDING_RETRY")
-
-        updated = record.model_copy(
-            update={
-                "state": new_state,
-                "swap_result": swap_res,
-                "schedule_sign_result": sign_res,
-                "hcs_anchor": hcs_res,
-            }
-        )
-        self.ledger.save_cycle_record(updated)
-        return CycleRunEnvelope(
-            execution_status=exec_status,
-            warnings=tuple(warnings),
-            record=updated,
-        )
+            updated = record.model_copy(
+                update={
+                    "state": new_state,
+                    "swap_result": swap_res,
+                    "schedule_sign_result": sign_res,
+                    "hcs_anchor": hcs_res,
+                }
+            )
+            self.ledger.save_cycle_record(updated)
+            return CycleRunEnvelope(
+                execution_status=exec_status,
+                warnings=tuple(warnings),
+                record=updated,
+            )
