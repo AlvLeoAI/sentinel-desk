@@ -262,6 +262,7 @@ class SentinelOrchestrator:
         idempotency_key: Identifier | None = None,
         scenario_hint: str | None = None,
         regime_override: MarketRegime | None = None,
+        simulate_prior_structuring: bool = False,
         dry_run: bool = False,
         operator_pin: str | None = None,
         trigger_schedule_id: HederaEntityId | None = None,
@@ -289,6 +290,11 @@ class SentinelOrchestrator:
                 "regime_override is a Dry-Run stress parameter; live cycles always act on the "
                 "measured x402 market signal."
             )
+        if simulate_prior_structuring and not dry_run:
+            raise SimulationOnlyParameterError(
+                "simulate_prior_structuring is a Dry-Run stress parameter; live cycles always "
+                "evaluate R6 against real persisted 24h swap history."
+            )
 
         now_utc = self.clock.now_utc()
         idem_key = idempotency_key or f"cycle-{uuid.uuid4().hex[:12]}"
@@ -297,6 +303,7 @@ class SentinelOrchestrator:
                 "idempotency_key": idem_key,
                 "scenario_hint": scenario_hint,
                 "regime_override": regime_override.value if regime_override else None,
+                "simulate_prior_structuring": simulate_prior_structuring,
                 "dry_run": dry_run,
             }
         )
@@ -415,6 +422,27 @@ class SentinelOrchestrator:
             token_in=pair.token_in,
             since_utc=window_start,
         )
+        if dry_run and simulate_prior_structuring:
+            # Dry-Run stress scenario: replay 2 prior sub-threshold (4.50 HBAR) swaps inside 24h
+            # so a 3rd 4.50 HBAR split deterministically trips R6 (13.50 > 10.00 HBAR).
+            sim_amt = min(450_000_000, mandate.auto_approve_limit_base_units)
+            simulated_prior = (
+                HistoricalSwap(
+                    cycle_id="sim-prior-structuring-1",
+                    token_in=pair.token_in,
+                    amount_in_base_units=sim_amt,
+                    executed_at=now_utc - timedelta(minutes=12),
+                    verdict=Verdict.APPROVED,
+                ),
+                HistoricalSwap(
+                    cycle_id="sim-prior-structuring-2",
+                    token_in=pair.token_in,
+                    amount_in_base_units=sim_amt,
+                    executed_at=now_utc - timedelta(minutes=6),
+                    verdict=Verdict.APPROVED,
+                ),
+            )
+            recent_swaps = (*recent_swaps, *simulated_prior)
         dry_run_strategist_degraded = False
         try:
             proposal = await self.strategist.propose_trade(
@@ -477,6 +505,8 @@ class SentinelOrchestrator:
                 created_at=now_utc,
             )
             dry_warnings = ["DRY_RUN_NO_ONCHAIN_SPEND"]
+            if simulate_prior_structuring:
+                dry_warnings.append("SIMULATED_PRIOR_SWAPS_FOR_R6")
             if dry_run_strategist_degraded:
                 dry_warnings.append("LLM_STRATEGIST_UNAVAILABLE_FALLBACK")
             return CycleRunEnvelope(

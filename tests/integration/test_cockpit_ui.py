@@ -454,3 +454,36 @@ def test_cockpit_ui_formats_heartbeat_ticks_and_hold_records_in_hcs_stream(
         assert any("Seq #16 · ⚪ HOLD (no trade) · `cyc-hb-hold-01`" in lbl for lbl in labels)
         md_all = "\n".join(m.value for m in at.markdown)
         assert "https://hashscan.io/testnet/schedule/0.0.11729023" in md_all
+
+
+def test_cockpit_ui_displays_clear_r6_threshold_and_simulated_structuring_stress_test(
+    tmp_path: Path,
+) -> None:
+    settings = SentinelSettings(
+        hedera_network="mock",
+        llm_mode="fake",
+        db_path=str(tmp_path / "ui_r6_sim.sqlite3"),
+        signal_oracle_url="http://testserver/x402/signal",
+        demo_live_pin="operator-pin",
+    )
+    client = TestClient(create_app(settings=settings))
+    get_fn, post_fn = _patch_httpx_to_testclient(client)
+
+    with patch("httpx.get", side_effect=get_fn), patch("httpx.post", side_effect=post_fn):
+        at = AppTest.from_file(COCKPIT_PATH, default_timeout=15)
+        at.run()
+        assert not at.exception
+
+        md_all = "\n".join(m.value for m in at.markdown)
+        assert "Anti-structuring: ≥ 3 sub-threshold trades (≤ 5.00 HBAR) within 24h" in md_all
+        assert "`sum > 10.00 HBAR (2× Tier-1)`" in md_all
+
+        sim_btn = next(b for b in at.button if "Simulated Split Structuring" in b.label)
+        assert not sim_btn.disabled
+        sim_btn.click().run()
+        assert not at.exception
+
+        header = next(i.value for i in at.info if "Cycle `cyc-" in i.value)
+        assert "DECLINED" in header
+        assert "R6_POSSIBLE_STRUCTURING" in header
+        assert any("Simulated 24h history" in c.value for c in at.caption)

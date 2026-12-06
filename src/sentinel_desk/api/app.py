@@ -375,6 +375,7 @@ def create_app(
             idempotency_key=body.idempotency_key,
             scenario_hint=body.scenario_hint,
             regime_override=body.regime_override,
+            simulate_prior_structuring=body.simulate_prior_structuring,
             dry_run=body.dry_run,
             operator_pin=body.operator_pin,
         )

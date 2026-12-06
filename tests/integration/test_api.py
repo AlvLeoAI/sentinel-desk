@@ -361,3 +361,24 @@ def test_heartbeat_control_routes_are_rate_limited(tmp_path: Path) -> None:
         stop_blocked = client.post("/api/v1/heartbeat/stop", json={"operator_pin": "bad"})
         assert stop_blocked.status_code == 429
         assert stop_blocked.json()["error_code"] == "RATE_LIMIT_EXCEEDED"
+
+
+def test_live_cycle_rejects_simulate_prior_structuring_before_any_spend(tmp_path: Path) -> None:
+    settings = SentinelSettings(
+        hedera_network="mock",
+        llm_mode="fake",
+        db_path=str(tmp_path / "api_sim_r6.sqlite3"),
+    )
+    app = create_app(settings=settings)
+    with TestClient(app) as client:
+        live_rejected = client.post(
+            "/api/v1/cycles/run",
+            json={
+                "scenario_hint": "structuring_probe",
+                "simulate_prior_structuring": True,
+                "dry_run": False,
+            },
+        )
+        assert live_rejected.status_code == 400
+        assert live_rejected.json()["error_code"] == "SIMULATION_ONLY_PARAMETER"
+        assert app.state.orchestrator.ledger.list_cycles(limit=10) == ()

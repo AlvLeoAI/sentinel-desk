@@ -45,7 +45,7 @@ An agent that trades needs a signing key, and a model that holds a key can be ar
 
 ## Testing and Evidence (Layer 5)
 
-- 144 offline cases on every push, with sockets blocked, plus lint and strict typing on the domain core.
+- 147 offline cases on every push, with sockets blocked, plus lint and strict typing on the domain core.
 - Verified on Testnet: an autonomous swap, a Guardian-approved swap, a guardrail block, a heartbeat tick firing a live cycle, and an operator stop deleting a pending tick.
 
 ## Security and Operations (Layer 6)

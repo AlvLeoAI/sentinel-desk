@@ -219,7 +219,10 @@ def _quantitative_rule_reason(
             f"{_fmt_hbar(roll_cap)} cap"
         )
     if rule_id == "R6_POSSIBLE_STRUCTURING":
-        return f"≥ 3 rapid splits > {_fmt_hbar(auto_cap * 2)}"
+        return (
+            f"≥ 3 sub-threshold trades (≤ {_fmt_hbar(auto_cap)}) within 24h "
+            f"totaling > {_fmt_hbar(auto_cap * 2)}"
+        )
     if rule_id == "R7_HITL_ESCALATION":
         if amt > auto_cap:
             return f"{_fmt_hbar(amt)} > {_fmt_hbar(auto_cap)} Tier-1 cap"
@@ -662,6 +665,7 @@ def main() -> None:
         prop = rec["proposal"]
         sig = rec["x402_signal"]
         is_sim = "DRY_RUN_NO_ONCHAIN_SPEND" in (last.get("warnings") or [])
+        sim_structuring = "SIMULATED_PRIOR_SWAPS_FOR_R6" in (last.get("warnings") or [])
         llm_degraded = "LLM_STRATEGIST_UNAVAILABLE_FALLBACK" in (last.get("warnings") or [])
         sim_tag = " · 🧪 DRY-RUN (0 HBAR spent)" if is_sim else ""
         rule_summary = _render_rule_verdict_summary(
@@ -716,6 +720,12 @@ def main() -> None:
                 st.warning(
                     "⚠️ **Gemini strategist temporarily unavailable** — deterministic `R1–R7` "
                     "guardrails still verified this order directly from live Hedera telemetry."
+                )
+            if sim_structuring:
+                st.caption(
+                    "🧪 **Simulated 24h history:** this Dry-Run stress test replayed 2 simulated "
+                    "prior `4.50 HBAR` sub-threshold trades within 24h so `R6` triggers on a "
+                    "single click (live cycles always evaluate real persisted swap history)."
                 )
             signal_col, proposal_col = st.columns(2)
             x402_tx_line = (
@@ -808,8 +818,9 @@ def main() -> None:
                 f"| `≤ {_fmt_hbar(roll_cap)}` | 🔴 `DECLINED` |"
             ),
             (
-                "| **R6** | Anti-structuring: ≥ 3 splits past `2×` Tier-1 auto cap "
-                f"| `≥ 3 splits > {_fmt_hbar(auto_cap * 2)}` | 🔴 `DECLINED` |"
+                f"| **R6** | Anti-structuring: ≥ 3 sub-threshold trades (≤ {_fmt_hbar(auto_cap)}) "
+                "within 24h "
+                f"| `sum > {_fmt_hbar(auto_cap * 2)} (2× Tier-1)` | 🔴 `DECLINED` |"
             ),
             (
                 f"| **R7** | Size `> {_fmt_hbar(auto_cap)}`, x402 `HIGH_VOL`/`THIN_LIQUIDITY`, "
@@ -836,22 +847,40 @@ def main() -> None:
     with st.expander(extra_title, expanded=False):
         extra_cols = st.columns(3)
         extra_scenarios = [
-            ("Simulated High-Vol Signal · 2 HBAR", "approved_dca", "HIGH_VOL"),
-            ("Oversized Order · 30 HBAR", "decline_cap", None),
-            ("Split Structuring Probe · 4.5 HBAR", "structuring_probe", None),
+            (
+                "Simulated High-Vol Signal · 2 HBAR",
+                "approved_dca",
+                "HIGH_VOL",
+                False,
+                "Dry-Run only: live cycles always act on the measured signal.",
+            ),
+            (
+                "Oversized Order · 30 HBAR",
+                "decline_cap",
+                None,
+                False,
+                None,
+            ),
+            (
+                "Simulated Split Structuring · 4.5 HBAR",
+                "structuring_probe",
+                None,
+                True,
+                (
+                    "Dry-Run only: replays 2 simulated prior 4.50 HBAR trades in 24h "
+                    "so a 3rd 4.50 HBAR split triggers R6 (sum 13.50 > 10.00 HBAR)."
+                ),
+            ),
         ]
-        for idx, (label, hint, regime) in enumerate(extra_scenarios):
+        for idx, (label, hint, regime, sim_prior, help_text) in enumerate(extra_scenarios):
+            dry_run_only = regime is not None or sim_prior
             with extra_cols[idx]:
                 if st.button(
                     label,
                     use_container_width=True,
                     key=f"ebtn_{idx}",
-                    disabled=live_locked or (regime is not None and not is_dry_run),
-                    help=(
-                        "Dry-Run only: live cycles always act on the measured signal."
-                        if regime
-                        else None
-                    ),
+                    disabled=live_locked or (dry_run_only and not is_dry_run),
+                    help=help_text,
                 ):
                     epayload: dict[str, Any] = {
                         "idempotency_key": f"ui-{hint}-{uuid.uuid4().hex[:8]}",
@@ -860,6 +889,8 @@ def main() -> None:
                     }
                     if regime and is_dry_run:
                         epayload["regime_override"] = regime
+                    if sim_prior and is_dry_run:
+                        epayload["simulate_prior_structuring"] = True
                     if operator_pin:
                         epayload["operator_pin"] = operator_pin
                     _run_cycle_action(epayload, label=label, is_dry_run=is_dry_run)

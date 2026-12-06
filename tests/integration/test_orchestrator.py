@@ -326,3 +326,20 @@ async def test_orphan_guardian_execution_inside_window_still_counts_toward_r5(
     blocked = await orch.run_cycle(idempotency_key="orphan-r5-check", scenario_hint="refer_large")
     assert blocked.record.decision.verdict == Verdict.DECLINED
     assert RuleId.R5_ROLLING_WINDOW_CAP in [f.rule_id for f in blocked.record.decision.findings]
+
+
+async def test_dry_run_simulate_prior_structuring_triggers_r6_without_persisting(
+    tmp_path: Path,
+) -> None:
+    orch = _make_orchestrator(tmp_path)
+    env = await orch.run_cycle(
+        idempotency_key="dry-sim-r6",
+        scenario_hint="structuring_probe",
+        simulate_prior_structuring=True,
+        dry_run=True,
+    )
+    assert env.record.decision.verdict == Verdict.DECLINED
+    assert env.record.decision.primary_rule == RuleId.R6_POSSIBLE_STRUCTURING
+    assert "DRY_RUN_NO_ONCHAIN_SPEND" in env.warnings
+    assert "SIMULATED_PRIOR_SWAPS_FOR_R6" in env.warnings
+    assert orch.ledger.list_cycles(limit=10) == ()
