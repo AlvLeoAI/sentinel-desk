@@ -253,6 +253,27 @@ Selling, multiple pairs, PnL accounting, independent signal vendors, a replay mo
 
 ---
 
+## Portfolio Architecture & Contract Crosswalk (2027)
+
+Under the 2027 portfolio architecture (`Portfolio D-01`), `sentinel-desk` is a standalone **`SPECIALIZE`** domain proof — isolated at runtime from the core enterprise workflow (`Agentic-Payments-Lab` → `ticket-prioritization-api` ↔ `multi-agent-ecommerce-support` + optional `Agent-Transaction-Monitoring`), while sharing the architectural invariants distilled in [`Agentic-Policy-Gateway`](https://github.com/AlvLeoAI/Agentic-Policy-Gateway).
+
+Every row keeps an explicit evidence status; **Planned** items are specified in [`specs/02-portfolio-alignment-2027.md`](specs/02-portfolio-alignment-2027.md) and deferred to Q4 2027 (`R10 · Sentinel option`):
+
+| Architectural Concept | `sentinel-desk` | `Agentic-Policy-Gateway` / Portfolio Core | Status |
+| :--- | :--- | :--- | :--- |
+| Untrusted model output (`L1`) | `TradeProposal` (`tools=[]`, `dissent`) | `ActionIntent` / `IntentPatchProposalSchema` (`H5`) | **Tested** |
+| Versioned immutable policy | `TradeMandate` + SHA-256 `mandate_hash` | `PolicyBundle` + `policy_bundle_hash` (`Playbook #3`) | **Verified** *(stale-at-sign check: Planned)* |
+| 3-way deterministic verdict | `APPROVED \| REFER \| DECLINED` (`R1–R7`) | `APPROVED \| REFER \| DECLINED` (`H1`, `H2`) | **Verified** |
+| Infra fault honesty | `503` `InfrastructureUnavailableError` | `503 DEPENDENCY_UNAVAILABLE` (`H3`) | **Tested** |
+| Pre-execution reservation & ownership | `cycle_reservations` (`claim_token` + `phase` before `x402`) | `evaluation_requests` + `velocity_ledger` (`H11`, `PA-05`) | **Planned (`R10`)** |
+| Dual-control approval & TOCTOU gate | `ScheduleCreate` + `/sign` (`R1 + live-pool R3 + 24h R5` under lock) | `DUAL_CONTROL_APPROVAL` + `decision_attestations` (`H11`) | **Verified** *(revision-bound `STALE`: Planned)* |
+| Terminal unknown handling | Write-ahead `CycleState.UNKNOWN` (counted in `R5`, no auto-retry) | Terminal `UNKNOWN` / `Payments Lab` reconciliation (`Playbook #4`) | **Tested** *(pre-`x402` claim gap: Planned)* |
+| Append-only audit & outbox | HCS-14 topic + `hcs_outbox` | Per-scope hash chain + `audit_anchor_outbox` (`H9`) | **Verified** *(outbox reconciler: Planned)* |
+| Concurrency race proof | Barrier race test (`test_concurrency_race.py`) | `Clinic` `demo_concurrency.py` / `Support` `UC-03` | **Planned (`R10`)** |
+| Offline eval & guard mutations | Replay evals + `R1–R7` mutation kill suite | `Ticket` `R1/R4` + `Policy Gateway` Layer 5 (`H10`) | **Planned (`R10`)** |
+
+---
+
 ## Appendix: Defects Found While Building, and What Changed
 
 These were found by checking the running system against its own claims. Each is fixed unless marked.
@@ -270,3 +291,6 @@ These were found by checking the running system against its own claims. Each is 
 | Audit retries are never sent | `hcs_outbox` has no worker | **Open** |
 | Cold-start history could undercount spend | Only the last 25 topic messages were read, and a failed read counted as zero | The topic is paged by time window; a failed or oversized read fails the cycle |
 | Co-sign TOCTOU gap between proposal and signing | `/sign` checked only the Guardian PIN and `SCHEDULED` state, allowing queued schedules to exceed `R5`, run under a revoked mandate (`R1`), or hit a shifted pool (`R3`) | `/sign` revalidates `R1`, live-pool `R3` (impact + `min_out` drift), and 24h `R5` under a single-instance lock before `ScheduleSign`, blocking with `403` before Vault funds move |
+| Post-sign failure could drop spend from `R5` | An exception between `ScheduleSign` and final persistence left the cycle `SCHEDULED` in SQLite | Write-ahead `UNKNOWN` persisted immediately after `ScheduleSign` (and `SCHEDULE_EXECUTED` right after `execute_swap`), keeping `R5` fail-closed |
+| Unsigned HCS `SCHEDULED` entries locked `R5` for 24h | `list_merged_recent_swaps` filtered HCS messages by `verdict` without checking `state`, so expired unsigned schedules consumed the 24h cap | Filtered HCS and SQLite swap history identically to `SETTLED`, `SCHEDULE_EXECUTED`, and `UNKNOWN` |
+| Paid `x402` signal runs before SQLite reservation (`PA-05`) | `purchase_market_signal` runs before `reserve_cycle`, and `cycle_reservations` has no `claim_token` or in-flight phase | **Open** — blueprint in [`specs/02-portfolio-alignment-2027.md`](specs/02-portfolio-alignment-2027.md) (deferred to `R10`) |

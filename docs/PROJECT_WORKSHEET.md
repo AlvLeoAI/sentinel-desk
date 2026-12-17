@@ -58,6 +58,7 @@ An agent that trades needs a signing key, and a model that holds a key can be ar
 | Gap | Why it matters |
 | :--- | :--- |
 | Keys are environment variables of one service | The two-key split is real on-chain and thin off-chain |
+| Signal acquired before reservation (`PA-05`) | Concurrent retries or pre-dispatch crashes lack fenced in-flight ownership (queued for `R10`) |
 | No evaluation set for the prompt | A prompt or model change is checked by hand |
 | Nothing re-sends queued audit messages | A failed anchor stays unanchored |
 | One instance, one SQLite file | Not designed for parallel desks |
@@ -65,4 +66,4 @@ An agent that trades needs a signing key, and a model that holds a key can be ar
 
 ## Scale and Roadmap (Layer 7)
 
-The first limits are model latency (15–20 s a cycle) and single-instance storage. The roadmap takes the gaps in order: Guardian key out of the runtime, schedule the trade itself, heartbeat without a watcher, two-sided mandates, independent signals, then mainnet after external review.
+The first limits are model latency (15–20 s a cycle) and single-instance storage. Under the 2027 portfolio roadmap (`Portfolio D-01`), `sentinel-desk` stays cleanly archived as a `SPECIALIZE` domain proof while its audit findings feed the rail-agnostic enterprise specification in [`Agentic-Policy-Gateway`](https://github.com/AlvLeoAI/Agentic-Policy-Gateway); the offline `PA-05` / `R10` alignment blueprint is recorded in [`specs/02-portfolio-alignment-2027.md`](specs/02-portfolio-alignment-2027.md).
