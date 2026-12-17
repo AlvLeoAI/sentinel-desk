@@ -1,44 +1,44 @@
 # 🛡️ SentinelDesk
 
-**Autonomous Hedera DeFi Trading Desk with x402 Paid Market Signals, Deterministic Risk Guardrails, Two-Key HITL `ScheduleCreate` Approvals, and HCS-14 Audit Trails.**
+**Bounded-authority AI execution desk — decoupled LLM strategist, deterministic integer risk guardrails, two-key treasury approval, TOCTOU co-sign revalidation, and tamper-evident audit trails (proven on Hedera Testnet).**
 
 [![CI](https://github.com/AlvLeoAI/sentinel-desk/actions/workflows/ci.yml/badge.svg)](https://github.com/AlvLeoAI/sentinel-desk/actions/workflows/ci.yml)
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
-![Hedera Testnet](https://img.shields.io/badge/Hedera-Testnet_Live-222222)
 ![Google ADK](https://img.shields.io/badge/Google_ADK-Gemini_4_Neon-4285F4?logo=google&logoColor=white)
+![Offline Tests: 153](https://img.shields.io/badge/Offline_Tests-153_Passing-2ea44f)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green)
 
-> Built from scratch for **ETHGlobal Agentic Markets** (Dec 3–6, 2026) targeting Hedera's **Smartest DeFi Agent** track.
+> **Portfolio context:** Finished bounded-authority execution prototype (cloud deployment archived, `USD 0/month`; all `153` offline tests run locally with sockets blocked). Its TOCTOU, crash-recovery, and pre-execution audit findings (`PA-05`) fed directly into the rail-agnostic enterprise specification in [`Agentic-Policy-Gateway`](https://github.com/AlvLeoAI/Agentic-Policy-Gateway).
 
 ## Why SentinelDesk Exists
 
-Most hackathon DeFi agents hand raw wallet keys straight to an LLM calling `swap()`. One hallucinated amount, thin-liquidity slippage spike, or prompt-injected trade instruction causes irreversible on-chain loss.
+Most agentic trading prototypes hand raw signing keys straight to an LLM calling `swap()`. One hallucinated amount, thin-liquidity slippage spike, or prompt-injected trade instruction causes irreversible loss.
 
 This is already happening:
 - In May 2026 a hidden prompt reportedly led the automation behind a Grok-connected wallet on Base to send out roughly 3 billion DRB tokens, estimated at USD 155,000–174,000. Cointelegraph's read of it: "The real failure was authorization, not interpretation." ([Cointelegraph, May 2026](https://cointelegraph.com/news/grok-bankr-wallet-free-nft-prompt-injection); [OECD.AI incident monitor](https://oecd.ai/en/incidents/2026-05-04-4a73))
 - Chainalysis counted over USD 3.41 billion in crypto stolen between January and early December 2025. ([The Block, Dec 18, 2025](https://www.theblock.co/post/382477/crypto-hack-2025-chainalysis))
 
-An agent that can be talked into a transfer needs limits that do not depend on what it was told. That is the layer SentinelDesk builds.
+An agent that can be talked into a transfer needs limits that do not depend on what it was told. That is the control plane SentinelDesk builds.
 
-**SentinelDesk** cleanly decouples **probabilistic LLM market reasoning** from **deterministic financial authority** on Hedera:
-- **Google ADK (Gemini 4 Neon, with Gemini 3.6 Flash as fallback)** reasons over live Hedera Mirror Node balances, live SaucerSwap V1 pool depth, and a live market-regime signal paid via **x402 (Blocky402)**—and outputs *only* a typed `TradeProposal` (`tools=[]`, zero signing keys).
-- A **pure deterministic guardrail engine (`R1–R7`)** running strictly in exact integer base units evaluates every proposal into **`APPROVED`**, **`REFER`**, or **`DECLINED`**.
-- **Physical Two-Key On-Chain Custody:** The Agent hot sub-account ([`0.0.6884662`](https://hashscan.io/testnet/account/0.0.6884662)) is tightly capped at a **`6.00 HBAR` Tier-1 float** (`5.00 HBAR` Tier-1 Auto Cap + `1.00 HBAR` gas reserve), while treasury capital (over `1,000 HBAR` on Testnet) sits in the isolated **Guardian Vault** ([`0.0.11718200`](https://hashscan.io/testnet/account/0.0.11718200)). Any trade above the `5.00 HBAR` Tier-1 cap physically requires funding via a native Hedera `ScheduleSign` from the Guardian key.
-- Every verdict, `primary_rule`, x402 payment, swap hash, and `ScheduleCreate` ID is anchored immutably onto a public **HCS-14** Hedera Consensus Service topic verifiable on HashScan and hydrated on cold start so rolling `24h` velocity and ledger history survive container restarts.
+**SentinelDesk** cleanly decouples **probabilistic LLM reasoning** from **deterministic financial authority** (using Hedera Testnet as a public, zero-infrastructure settlement and audit sandbox):
+- **Read-Only LLM Strategist (Google ADK · Gemini 4 Neon / Gemini 3.6 Flash fallback):** reasons over live account balances, pool depth, and a measured volatility signal (acquired over `x402`)—and outputs *only* a typed `TradeProposal` (`tools=[]`, zero signing keys). Model dissent can only escalate to a human, never approve.
+- **Pure Deterministic Guardrail Engine (`R1–R7`):** runs strictly in exact integer base units (zero floats, AST + runtime import-isolated `domain/`) and classifies every proposal into **`APPROVED`**, **`REFER`**, or **`DECLINED`** (`DECLINED > REFER > APPROVED`).
+- **Two-Key Blast-Radius Custody & TOCTOU Co-Sign Revalidation:** The Agent hot sub-account ([`0.0.6884662`](https://hashscan.io/testnet/account/0.0.6884662)) is capped at a **`6.00 HBAR` Tier-1 float** (`5.00 HBAR` auto cap + `1.00 HBAR` gas reserve), while treasury capital (`1,000+ HBAR`) sits in an isolated **Guardian Vault** ([`0.0.11718200`](https://hashscan.io/testnet/account/0.0.11718200)). Larger or volatile trades require a second-key `ScheduleSign` release, and `/sign` revalidates `R1`, live-pool `R3` (impact + `min_out` drift), and 24h `R5` under lock with write-ahead `UNKNOWN` persistence before funds move.
+- **Tamper-Evident Public Audit Trail:** Every verdict, `primary_rule`, pinned `mandate_hash`, payment, swap hash, and approval schedule is anchored onto an append-only public topic (HCS-14 on Hedera Testnet) and hydrated on cold start so rolling `24h` velocity limits survive container restarts.
 
 ---
 
 ## Who It Is For
 
-- **Treasuries and small funds on Hedera** that want scheduled accumulation or rebalancing without giving a model a key that can move the treasury. The agent works from a capped float; anything larger needs a second key.
-- **Teams building trading agents** that need a guardrail and approval layer between the model and the chain, rather than writing one per agent.
-- **Whoever has to answer for the agent afterwards.** Every decision, including the ones that moved nothing, is on a public HCS topic with the rule that decided it and the schedule that triggered it.
+- **Treasury and trading teams** that want scheduled accumulation or rebalancing without giving an LLM a key that can move the treasury. The agent works from a capped hot float; anything larger requires a second key.
+- **Engineering teams building financial agents** that need a deterministic guardrail, approval, and TOCTOU-revalidation layer between the model and irreversible execution.
+- **Auditors and risk reviewers** who have to reconstruct what an agent did afterwards. Every decision—including blocked orders and `HOLD`s—is logged with the pinned policy hash, deciding rule, and trigger ID.
 
-The working hypotheses behind this, and what would have to be true for it to be a business, are in the [lean canvas](docs/lean-canvas.md).
+The working hypotheses behind this are in the [lean canvas](docs/lean-canvas.md).
 
 ---
 
-## Verified Live Hedera Testnet Proofs (HashScan)
+## Verified Sandbox Execution Proofs (Hedera Testnet · HashScan)
 
 | Milestone | On-Chain Artifact | HashScan Verification |
 | :--- | :--- | :--- |
@@ -143,12 +143,13 @@ The paid `/x402/signal` endpoint does not assert a regime; it measures one. For 
 
 ---
 
-## Protocol Engineering Challenges Solved
+## Engineering Challenges Solved
 
 1. **Canonical Low-S secp256k1 Signing for Python ↔ Blocky402 Interop:** `hiero-sdk-python==0.2.0` delegates ECDSA signing to Python `cryptography` without normalizing `s`, emitting high-S signatures (`s > n/2`) ~50% of the time—which Blocky402's JS `@noble/curves` verifier rejects (`invalid_exact_hedera_payload_signature_invalid`). Implemented canonical EIP-2 low-S normalization (`sign_ecdsa_low_s` in `src/sentinel_desk/adapters/x402/blocky402_client.py`), verified 5/5 live on `api.testnet.blocky402.com/verify` and pinned by a 40-signature unit invariant test.
-2. **Hedera EVM Weibar vs. Native Tinybar Precision:** Native HAPI / Mirror Node balances use tinybars ($10^8$), while Hedera Hashio JSON-RPC (`chainId=296`) requires `msg.value` in weibars ($10^{18}$). Explicit integer `tinybars_to_weibars()` scaling eliminates float precision errors.
-3. **True Two-Key On-Chain `ScheduleCreate` + `ScheduleSign` (and Known Scope):** `REFER` trades submit a native Hedera `ScheduleCreate` requesting an HBAR tranche release from the separate **Guardian Vault** (`0.0.11718200`) into the low-float **Trading Desk** (`0.0.6884662`), recording the `cycle_id` and `proposal_hash` in the schedule memo. Hedera natively holds the scheduled transaction `PENDING` until the isolated Guardian key submits `ScheduleSign`. *Known v0.1 boundaries:* (a) Hedera HAPI `ScheduleCreate` gates the HBAR vault-to-desk funding tranche rather than atomically embedding the downstream SaucerSwap EVM `ContractExecuteTransaction` call; (b) Agent float is strictly capped at `6.00 HBAR` (`5.00 HBAR` Tier-1 Cap + `1.00 HBAR` gas reserve) so any Tier-2 trade above `5.00 HBAR` physically depends on Guardian release; and (c) in this single-operator hackathon deployment, both Testnet keys are injected via Cloud Run environment variables behind separate Operator & Guardian PIN gates, whereas in production the Guardian key lives in an isolated hardware wallet / Cloud KMS / MPC signer completely outside the API runtime.
-4. **Enforced Pure Domain Core:** Both AST static checks and a runtime `sys.meta_path` import blocker (`tests/architecture/test_domain_isolation.py`) guarantee `domain/` never imports HTTP, DB, LLM, web3, or Hedera SDKs—or calls `datetime.now()`.
+2. **EVM Weibar vs. Native Tinybar Precision:** Native HAPI / Mirror Node balances use tinybars ($10^8$), while Hashio JSON-RPC (`chainId=296`) requires `msg.value` in weibars ($10^{18}$). Explicit integer `tinybars_to_weibars()` scaling eliminates float precision errors.
+3. **True Two-Key On-Chain `ScheduleCreate` + `ScheduleSign` (and Known Scope):** `REFER` trades submit a native `ScheduleCreate` requesting an HBAR tranche release from the separate **Guardian Vault** (`0.0.11718200`) into the low-float **Trading Desk** (`0.0.6884662`), recording the `cycle_id` and `proposal_hash` in the schedule memo. The network holds the scheduled transaction `PENDING` until the isolated Guardian key submits `ScheduleSign`. *Known v0.1 boundaries:* (a) `ScheduleCreate` gates the HBAR vault-to-desk funding tranche rather than atomically embedding the downstream SaucerSwap EVM `ContractExecuteTransaction` call; (b) Agent float is capped at `6.00 HBAR` (`5.00 HBAR` Tier-1 Cap + `1.00 HBAR` gas reserve) so any Tier-2 trade above `5.00 HBAR` physically depends on Guardian release; and (c) in this single-operator prototype deployment, both Testnet keys are injected via environment variables behind separate Operator & Guardian PIN gates, whereas in production the Guardian key lives in an isolated hardware wallet / Cloud KMS / MPC signer completely outside the API runtime.
+4. **TOCTOU Co-Sign Revalidation & Write-Ahead Fail-Closed Persistence:** Up to 30 minutes can pass between proposal creation and Guardian signing. `POST /api/v1/schedules/{id}/sign` holds a single-instance lock (`_guardian_sign_lock`), re-evaluates `R1` (active/unrevoked mandate), live-pool `R3` (current price impact and `min_out` quote drift), and executed 24h `R5` before releasing Vault funds, and persists `UNKNOWN` write-ahead immediately after `ScheduleSign` so any post-sign swap or audit failure remains counted in `R5`.
+5. **Enforced Pure Domain Core:** Both AST static checks and a runtime `sys.meta_path` import blocker (`tests/architecture/test_domain_isolation.py`) guarantee `domain/` never imports HTTP, DB, LLM, web3, or Hedera SDKs—or calls `datetime.now()`.
 
 ---
 

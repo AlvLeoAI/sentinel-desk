@@ -1,6 +1,6 @@
 # SentinelDesk — Architecture & Specification (v0.1)
 
-> **Event:** ETHGlobal Agentic Markets (Dec 3–6, 2026) — Target: Hedera *Smartest DeFi Agent*  
+> **Status:** Initial pre-build architecture specification (see [`docs/SYSTEM_DESIGN.md`](../SYSTEM_DESIGN.md) for the system as built).  
 > **Core Principle:** Probabilistic LLM market reasoning proposes trades; deterministic code enforces financial mandates, slippage limits, velocity caps, and human-in-the-loop escalation before a single tinybar moves.
 
 ---

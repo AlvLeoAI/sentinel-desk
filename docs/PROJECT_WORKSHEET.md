@@ -5,7 +5,7 @@
 
 ## Project
 
-**SentinelDesk** — a Hedera trading desk where a model proposes trades, deterministic code decides whether they may run, and a second key approves anything large. Python 3.12, FastAPI, Pydantic v2, Google ADK with Gemini 4 Neon, SQLite, Hedera Testnet (HCS, Schedule Service, Mirror Node), SaucerSwap V1, x402 via Blocky402, Cloud Run.
+**SentinelDesk** — a bounded-authority AI execution desk where a model proposes trades, deterministic code decides whether they may run, and a second key approves anything large (proven on Hedera Testnet). Python 3.12, FastAPI, Pydantic v2, Google ADK with Gemini 4 Neon, SQLite, Hedera Testnet sandbox (HCS, Schedule Service, Mirror Node), SaucerSwap V1, x402 via Blocky402, Cloud Run.
 
 ## Core Problem
 

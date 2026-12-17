@@ -100,6 +100,6 @@ gcloud run deploy sentinel-desk-ui \
   --quiet
 ```
 
-Open the printed `sentinel-desk-ui` HTTPS URL to share your live public ETHGlobal Finalist deployment!
+Open the printed `sentinel-desk-ui` HTTPS URL to access the SentinelDesk UI Cockpit.
 
 *(Clean up `cloudrun-api-env.yaml` immediately after deploying so secrets never sit on disk.)*

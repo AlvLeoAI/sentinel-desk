@@ -12,7 +12,7 @@ Existing alternatives: manual treasury operations; scripted DCA bots with no jud
 
 ## Customer Segments
 
-- Treasuries and small funds operating on Hedera that accumulate or rebalance on a schedule.
+- Treasury desks and small funds that accumulate or rebalance on a schedule.
 - Teams building trading or payment agents that need limits and approvals outside the model.
 
 Early adopters, as a guess: teams already running a SaucerSwap position by hand or by script.
@@ -30,7 +30,7 @@ An agent that decides on its own inside limits it cannot change, asks a second k
 
 ## Channels
 
-Not tested. Candidates: the Hedera developer community and hackathons, the SaucerSwap ecosystem, and the open-source repository itself.
+Not tested. Candidates: open-source engineering communities, technical architecture write-ups, and the repository itself.
 
 ## Revenue Streams
 
