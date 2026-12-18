@@ -8,17 +8,8 @@ from datetime import datetime
 from typing import Any
 
 import httpx
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.asymmetric import utils as asym_utils
-from eth_hash.auto import keccak
-from hiero_sdk_python import AccountId, TransactionId, TransferTransaction
-from hiero_sdk_python.hapi.services import (
-    basic_types_pb2,
-    transaction_contents_pb2,
-    transaction_pb2,
-)
 
+from sentinel_desk.adapters.hedera._optional import require_hedera_extra
 from sentinel_desk.adapters.hedera.hcs_anchor import (
     build_testnet_client,
     parse_hedera_private_key,
@@ -36,6 +27,32 @@ from sentinel_desk.domain.models import (
     X402SignalReceipt,
 )
 
+try:
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric import utils as asym_utils
+    from eth_hash.auto import keccak
+    from hiero_sdk_python import AccountId, TransactionId, TransferTransaction
+    from hiero_sdk_python.hapi.services import (
+        basic_types_pb2,
+        transaction_contents_pb2,
+        transaction_pb2,
+    )
+
+    _HEDERA_X402_SDK_AVAILABLE = True
+except ImportError:  # pragma: no cover - optional legacy hedera extra
+    hashes = None  # type: ignore[assignment]
+    ec = None  # type: ignore[assignment]
+    asym_utils = None  # type: ignore[assignment]
+    keccak = None  # type: ignore[assignment]
+    AccountId = None  # type: ignore[assignment]
+    TransactionId = None  # type: ignore[assignment]
+    TransferTransaction = None  # type: ignore[assignment]
+    basic_types_pb2 = None  # type: ignore[assignment]
+    transaction_contents_pb2 = None  # type: ignore[assignment]
+    transaction_pb2 = None  # type: ignore[assignment]
+    _HEDERA_X402_SDK_AVAILABLE = False
+
 # Order n of secp256k1 curve; JS verifiers (@noble/curves / Blocky402) enforce low-S (s <= n // 2).
 SECP256K1_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 SECP256K1_HALF_N = SECP256K1_N // 2
@@ -43,6 +60,7 @@ SECP256K1_HALF_N = SECP256K1_N // 2
 
 def sign_ecdsa_low_s(private_key_obj: Any, body_bytes: bytes) -> bytes:
     """Sign Hedera transaction body with Keccak-256 and canonical low-S secp256k1 encoding."""
+    require_hedera_extra("Hedera x402 ECDSA signing", available=_HEDERA_X402_SDK_AVAILABLE)
     digest = keccak(body_bytes)
     der_sig = private_key_obj.sign(
         digest,
@@ -63,6 +81,7 @@ def build_partial_signed_hedera_x402_tx_b64(
     amount_tinybars: int,
 ) -> str:
     """Build and partially sign a Hedera TransferTransaction with Blocky402 as feePayer."""
+    require_hedera_extra("Hedera x402 transaction signing", available=_HEDERA_X402_SDK_AVAILABLE)
     client = build_testnet_client(payer_account_id, payer_private_key)
     try:
         payer_id = AccountId.from_string(payer_account_id)

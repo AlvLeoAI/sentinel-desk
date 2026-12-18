@@ -8,12 +8,18 @@ from datetime import datetime
 from typing import Any
 
 import httpx
-from eth_account import Account
-from web3 import Web3
 
+from sentinel_desk.adapters.hedera._optional import require_hedera_extra
 from sentinel_desk.domain.errors import InfrastructureUnavailableError, NetworkGuardError
 from sentinel_desk.domain.models import HederaEntityId, Identifier, PoolSnapshot, TradeProposal
 from sentinel_desk.domain.ports import SwapExecutionResult
+
+try:
+    from eth_account import Account
+    from web3 import Web3
+except ImportError:  # pragma: no cover - optional legacy hedera extra
+    Account = None  # type: ignore[assignment]
+    Web3 = None  # type: ignore[assignment]
 
 HEDERA_TESTNET_CHAIN_ID = 296
 # On Hedera JSON-RPC Relay, tx `value` uses weibars (10^18 per HBAR = tinybars * 10^10).
@@ -84,6 +90,7 @@ def received_amount_from_logs(
 
 def entity_id_to_evm_address(entity_id: str) -> str:
     """Convert Hedera '0.0.<num>' entity ID to checksummed long-zero EVM address."""
+    require_hedera_extra("Hedera EVM address conversion", available=Web3 is not None)
     parts = entity_id.split(".")
     if len(parts) != 3:
         raise ValueError(f"Invalid Hedera entity ID: {entity_id}")
@@ -243,6 +250,10 @@ class SaucerSwapV1SwapClient:
             raise NetworkGuardError(
                 f"SaucerSwapV1SwapClient refuses network='{network}'; testnet only."
             )
+        require_hedera_extra(
+            "SaucerSwapV1SwapClient",
+            available=Web3 is not None and Account is not None,
+        )
         self.rpc_url = rpc_url
         key = agent_private_key_hex.strip()
         self._private_key_hex = key if key.startswith("0x") else f"0x{key}"

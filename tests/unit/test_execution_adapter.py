@@ -5,7 +5,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from hiero_sdk_python import ResponseCode
 
 from sentinel_desk.adapters.hedera.execution import (
     FakeDeFiExecutionAdapter,
@@ -92,11 +91,6 @@ async def test_fake_execution_adapter_swap_and_schedule_sign_lifecycle(
     assert signed.signed_by == GUARDIAN_ID
 
 
-SUCCESS = int(ResponseCode.SUCCESS)
-SCHEDULE_ALREADY_EXECUTED = int(ResponseCode.SCHEDULE_ALREADY_EXECUTED)
-INSUFFICIENT_PAYER_BALANCE = int(ResponseCode.INSUFFICIENT_PAYER_BALANCE)
-
-
 def _live_adapter_with_receipt(
     monkeypatch: pytest.MonkeyPatch, *, status: int
 ) -> LiveHederaDeFiExecutionAdapter:
@@ -133,10 +127,15 @@ def _live_adapter_with_receipt(
     return adapter
 
 
+@pytest.mark.hedera_extra
 async def test_guardian_sign_rejected_by_hedera_is_never_reported_as_executed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    adapter = _live_adapter_with_receipt(monkeypatch, status=SCHEDULE_ALREADY_EXECUTED)
+    from hiero_sdk_python import ResponseCode
+
+    adapter = _live_adapter_with_receipt(
+        monkeypatch, status=int(ResponseCode.SCHEDULE_ALREADY_EXECUTED)
+    )
     with pytest.raises(InfrastructureUnavailableError, match="SCHEDULE_ALREADY_EXECUTED"):
         await adapter.guardian_sign_schedule(
             schedule_id="0.0.4242",
@@ -145,10 +144,13 @@ async def test_guardian_sign_rejected_by_hedera_is_never_reported_as_executed(
         )
 
 
+@pytest.mark.hedera_extra
 async def test_guardian_sign_accepted_by_hedera_is_reported_as_executed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    adapter = _live_adapter_with_receipt(monkeypatch, status=SUCCESS)
+    from hiero_sdk_python import ResponseCode
+
+    adapter = _live_adapter_with_receipt(monkeypatch, status=int(ResponseCode.SUCCESS))
     result = await adapter.guardian_sign_schedule(
         schedule_id="0.0.4242",
         guardian_account_id=GUARDIAN_ID,
@@ -158,6 +160,7 @@ async def test_guardian_sign_accepted_by_hedera_is_reported_as_executed(
     assert result.schedule_id == "0.0.4242"
 
 
+@pytest.mark.hedera_extra
 async def test_refer_schedule_create_rejected_by_hedera_raises_instead_of_scheduling(
     monkeypatch: pytest.MonkeyPatch,
     sample_mandate: TradeMandate,
@@ -166,6 +169,8 @@ async def test_refer_schedule_create_rejected_by_hedera_raises_instead_of_schedu
     sample_signal: X402SignalReceipt,
     sample_proposal: TradeProposal,
 ) -> None:
+    from hiero_sdk_python import ResponseCode
+
     decision = evaluate_trade_proposal(
         mandate=sample_mandate,
         mirror=sample_mirror,
@@ -175,7 +180,9 @@ async def test_refer_schedule_create_rejected_by_hedera_raises_instead_of_schedu
         recent_swaps=(),
         now_utc=FIXED_NOW,
     )
-    rejected = _live_adapter_with_receipt(monkeypatch, status=INSUFFICIENT_PAYER_BALANCE)
+    rejected = _live_adapter_with_receipt(
+        monkeypatch, status=int(ResponseCode.INSUFFICIENT_PAYER_BALANCE)
+    )
     with pytest.raises(InfrastructureUnavailableError, match="INSUFFICIENT_PAYER_BALANCE"):
         await rejected.create_scheduled_approval(
             proposal=sample_proposal,
@@ -185,7 +192,7 @@ async def test_refer_schedule_create_rejected_by_hedera_raises_instead_of_schedu
             now_utc=FIXED_NOW,
         )
 
-    accepted = _live_adapter_with_receipt(monkeypatch, status=SUCCESS)
+    accepted = _live_adapter_with_receipt(monkeypatch, status=int(ResponseCode.SUCCESS))
     result = await accepted.create_scheduled_approval(
         proposal=sample_proposal,
         decision=decision,

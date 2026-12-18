@@ -279,6 +279,7 @@ async def test_stop_keeps_the_tick_listed_when_hedera_refuses_the_delete(tmp_pat
     assert "INVALID_SCHEDULE_ID" in (stopped.last_error or "")
 
 
+@pytest.mark.hedera_extra
 def test_require_success_raises_on_a_failed_receipt_status() -> None:
     require_success(22, "ScheduleCreate")  # SUCCESS
     with pytest.raises(InfrastructureUnavailableError, match="INVALID_SCHEDULE_ID"):

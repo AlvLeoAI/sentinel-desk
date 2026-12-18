@@ -131,6 +131,7 @@ def test_truncated_history_reports_only_the_window_it_covers() -> None:
     assert signal["window_seconds"] == 21_000  # 7 synthetic updates spaced 3,000s apart
 
 
+@pytest.mark.hedera_extra
 def test_sign_ecdsa_low_s_always_normalizes_s_value() -> None:
     from hiero_sdk_python import PrivateKey
 

@@ -6,18 +6,45 @@ on:
   pull_request:
 
 jobs:
-  verify:
+  verify-core:
+    name: Core Verification (No Blockchain SDKs)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
-      - name: Verify lockfile and install dependencies
+      - name: Verify lockfile and install core dependencies only
         run: uv sync --locked
+      - name: Assert blockchain SDKs are not installed in core environment
+        run: |
+          uv run --offline --no-sync python -c "
+          import importlib.util
+          for mod in ('hiero_sdk_python', 'web3', 'hedera_agent_kit'):
+              assert importlib.util.find_spec(mod) is None, f'{mod} should not be installed in core'
+          "
       - name: Lint with Ruff
         run: uv run --offline --no-sync ruff check src/ tests/ ui/ scripts/
       - name: Strict type-check pure domain core
         run: uv run --offline --no-sync mypy
-      - name: Run offline unit, isolation, and API integration tests
-        run: uv run --offline --no-sync pytest -v
+      - name: Run core unit, isolation, API, and UI tests
+        run: uv run --offline --no-sync pytest -v -m "not hedera_extra"
+
+  verify-legacy-hedera:
+    name: Optional Legacy Hedera Integration Extra
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install lockfile with optional legacy hedera extra
+        run: uv sync --locked --extra hedera
+      - name: Assert removed hedera-agent-kit is absent
+        run: |
+          uv run --offline --no-sync python -c "
+          import importlib.util
+          assert importlib.util.find_spec('hedera_agent_kit') is None
+          "
+      - name: Run optional legacy Hedera adapter tests
+        run: uv run --offline --no-sync pytest -v -m hedera_extra

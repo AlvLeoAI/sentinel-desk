@@ -5,14 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 
-from hiero_sdk_python import (
-    AccountId,
-    ScheduleCreateTransaction,
-    ScheduleId,
-    ScheduleSignTransaction,
-    TransferTransaction,
-)
-
+from sentinel_desk.adapters.hedera._optional import require_hedera_extra
 from sentinel_desk.adapters.hedera.hcs_anchor import build_testnet_client
 from sentinel_desk.adapters.hedera.receipts import require_success
 from sentinel_desk.adapters.hedera.saucerswap import SaucerSwapV1SwapClient
@@ -34,6 +27,24 @@ from sentinel_desk.domain.ports import (
     ScheduleSignResult,
     SwapExecutionResult,
 )
+
+try:
+    from hiero_sdk_python import (
+        AccountId,
+        ScheduleCreateTransaction,
+        ScheduleId,
+        ScheduleSignTransaction,
+        TransferTransaction,
+    )
+
+    _HEDERA_SDK_AVAILABLE = True
+except ImportError:  # pragma: no cover - optional legacy hedera extra
+    AccountId = None  # type: ignore[assignment]
+    ScheduleCreateTransaction = None  # type: ignore[assignment]
+    ScheduleId = None  # type: ignore[assignment]
+    ScheduleSignTransaction = None  # type: ignore[assignment]
+    TransferTransaction = None  # type: ignore[assignment]
+    _HEDERA_SDK_AVAILABLE = False
 
 
 def hashscan_schedule_url(schedule_id: str) -> str:
@@ -57,6 +68,7 @@ class LiveHederaDeFiExecutionAdapter:
             raise NetworkGuardError(
                 f"LiveHederaDeFiExecutionAdapter refuses network='{network}'; testnet only."
             )
+        require_hedera_extra("LiveHederaDeFiExecutionAdapter", available=_HEDERA_SDK_AVAILABLE)
         self.agent_account_id = agent_account_id
         self.agent_private_key = agent_private_key
         self.guardian_account_id = guardian_account_id
@@ -91,6 +103,7 @@ class LiveHederaDeFiExecutionAdapter:
         memo: str,
         now_utc: datetime,
     ) -> ScheduleProposalResult:
+        require_hedera_extra("LiveHederaDeFiExecutionAdapter", available=_HEDERA_SDK_AVAILABLE)
         client = build_testnet_client(self.agent_account_id, self.agent_private_key)
         try:
             guardian_id = AccountId.from_string(self.guardian_account_id)
@@ -155,6 +168,7 @@ class LiveHederaDeFiExecutionAdapter:
         schedule_id: HederaEntityId,
         now_utc: datetime,
     ) -> ScheduleSignResult:
+        require_hedera_extra("LiveHederaDeFiExecutionAdapter", available=_HEDERA_SDK_AVAILABLE)
         if not self.guardian_private_key.strip():
             raise ScheduleApprovalError(
                 "SENTINEL_GUARDIAN_PRIVATE_KEY is not configured for ScheduleSign."

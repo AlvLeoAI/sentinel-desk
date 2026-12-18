@@ -12,6 +12,8 @@ SentinelDesk uses **one non-root `Dockerfile`** to deploy two cleanly isolated G
 
 ---
 
+> **Archived Reference:** The default `Dockerfile` installs core dependencies only (`uv sync --locked --no-dev`, zero blockchain SDKs) for offline/mock operation. Opting into the legacy Hedera Testnet mode (`SENTINEL_HEDERA_NETWORK=testnet`) requires installing the optional extra (`--extra hedera`).
+
 ## 1. Local Container Verification (Optional)
 
 ```bash

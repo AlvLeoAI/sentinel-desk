@@ -1,6 +1,6 @@
 # SentinelDesk — 2027 Portfolio Architecture & Contract Alignment Spec (`R10` / `PA-05`)
 
-> **Status:** `APPROVED · DESIGN-ONLY` (2026-12-17, **Option A**) — **Code remains frozen** (`SPECIALIZE` under `Portfolio D-01`; cloud deployment archived at `USD 0/month`). Implementation of Parts 1–3 is deferred to Q4 2027 (`R10 · Sentinel option`) pending explicit authorization so Q1–Q3 focus stays on the core enterprise workflow (`ticket-prioritization-api` + `multi-agent-ecommerce-support` + `Agentic-Payments-Lab`).  
+> **Status:** `APPROVED · DESIGN-ONLY` (2026-12-17, **Option A**) — **Core architecture frozen** (`AI Execution Governance Prototype` / `SPECIALIZE` under `Portfolio D-01`; cloud deployment archived at `USD 0/month`; blockchain removed from active development roadmap and legacy Hedera/Web3 SDKs isolated under `[project.optional-dependencies].hedera`). Implementation of Parts 1–3 (`R10`) remains deferred to Q4 2027 pending explicit authorization so Q1–Q3 focus stays on the core enterprise workflow (`ticket-prioritization-api` + `multi-agent-ecommerce-support` + `Agentic-Payments-Lab`).  
 > **Scope:** Offline architectural and contract alignment only — **zero runtime coupling** to other portfolio services and **zero live spend**.
 
 ---

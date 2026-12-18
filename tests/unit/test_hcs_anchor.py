@@ -5,7 +5,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from hiero_sdk_python import ResponseCode
 
 from sentinel_desk.adapters.hedera.hcs_anchor import (
     FakeHcsAnchorClient,
@@ -94,9 +93,12 @@ def _live_anchor_with_receipt(
     )
 
 
+@pytest.mark.hedera_extra
 async def test_live_hcs_message_rejected_by_hedera_is_not_reported_as_anchored(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from hiero_sdk_python import ResponseCode
+
     anchor = _live_anchor_with_receipt(
         monkeypatch, status=int(ResponseCode.INSUFFICIENT_PAYER_BALANCE)
     )
@@ -108,9 +110,12 @@ async def test_live_hcs_message_rejected_by_hedera_is_not_reported_as_anchored(
     assert "INSUFFICIENT_PAYER_BALANCE" in (result.retry_reason or "")
 
 
+@pytest.mark.hedera_extra
 async def test_live_hcs_message_accepted_by_hedera_is_anchored_with_its_sequence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from hiero_sdk_python import ResponseCode
+
     anchor = _live_anchor_with_receipt(monkeypatch, status=int(ResponseCode.SUCCESS))
     result = await anchor.anchor_decision(
         cycle_id="cyc-hcs-1", agent_uaid="uaid:test", payload={"verdict": "APPROVED"}

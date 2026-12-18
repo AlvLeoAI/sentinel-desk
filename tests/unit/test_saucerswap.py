@@ -50,9 +50,13 @@ REAL_SWAP_LOGS = [
 ]
 
 
-def test_entity_id_to_evm_address_and_weibar_scaling() -> None:
-    assert entity_id_to_evm_address("0.0.19264") == "0x0000000000000000000000000000000000004b40"
+def test_tinybars_to_weibars_scaling() -> None:
     assert tinybars_to_weibars(100_000_000) == 10**18  # 1 HBAR -> 1e18 weibars
+
+
+@pytest.mark.hedera_extra
+def test_entity_id_to_evm_address_checksum() -> None:
+    assert entity_id_to_evm_address("0.0.19264") == "0x0000000000000000000000000000000000004b40"
 
 
 def test_swap_client_rejects_mainnet() -> None:
@@ -219,6 +223,7 @@ def _swap_with_receipt(monkeypatch: pytest.MonkeyPatch, receipt: dict[str, objec
     return client, proposal, agent_address
 
 
+@pytest.mark.hedera_extra
 def test_swap_records_the_actual_fill_not_the_slippage_floor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -242,6 +247,7 @@ def test_swap_records_the_actual_fill_not_the_slippage_floor(
     assert result.error_detail is None
 
 
+@pytest.mark.hedera_extra
 def test_swap_without_a_transfer_log_falls_back_to_the_floor_and_says_so(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -257,6 +263,7 @@ def test_swap_without_a_transfer_log_falls_back_to_the_floor_and_says_so(
     assert "guaranteed minimum" in (result.error_detail or "")
 
 
+@pytest.mark.hedera_extra
 def test_reverted_swap_records_no_output(monkeypatch: pytest.MonkeyPatch) -> None:
     client, proposal, _agent = _swap_with_receipt(monkeypatch, {"status": 0, "logs": []})
     result = client._swap_sync(

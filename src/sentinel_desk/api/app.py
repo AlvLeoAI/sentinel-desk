@@ -16,21 +16,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from sentinel_desk import __version__
-from sentinel_desk.adapters.hedera.execution import (
-    FakeDeFiExecutionAdapter,
-    LiveHederaDeFiExecutionAdapter,
-)
-from sentinel_desk.adapters.hedera.hcs_anchor import (
-    FakeHcsAnchorClient,
-    LiveTestnetHcsAnchorClient,
-)
-from sentinel_desk.adapters.hedera.heartbeat import (
-    FakeHeartbeatScheduler,
-    LiveHederaHeartbeatScheduler,
-)
-from sentinel_desk.adapters.hedera.mirror_node import FakeMirrorNodeClient, LiveMirrorNodeClient
-from sentinel_desk.adapters.hedera.pool_history import FakePoolHistory, LiveMirrorPoolHistory
-from sentinel_desk.adapters.hedera.saucerswap import FakeMarketOracle, LiveSaucerSwapOracle
+from sentinel_desk.adapters.hedera.execution import FakeDeFiExecutionAdapter
+from sentinel_desk.adapters.hedera.hcs_anchor import FakeHcsAnchorClient
+from sentinel_desk.adapters.hedera.heartbeat import FakeHeartbeatScheduler
+from sentinel_desk.adapters.hedera.mirror_node import FakeMirrorNodeClient
+from sentinel_desk.adapters.hedera.pool_history import FakePoolHistory
+from sentinel_desk.adapters.hedera.saucerswap import FakeMarketOracle
 from sentinel_desk.adapters.x402.blocky402_client import Blocky402SignalClient
 from sentinel_desk.adapters.x402.signal_server import (
     MarketSignalEngine,
@@ -63,6 +54,8 @@ logger = logging.getLogger(__name__)
 def _build_heartbeat(settings: SentinelSettings, orch: SentinelOrchestrator) -> HeartbeatService:
     scheduler: HeartbeatSchedulerPort
     if settings.hedera_network == "testnet":
+        from sentinel_desk.adapters.hedera.heartbeat import LiveHederaHeartbeatScheduler
+
         scheduler = LiveHederaHeartbeatScheduler(
             topic_id=settings.hcs_audit_topic_id,
             agent_account_id=settings.agent_account_id,
@@ -91,6 +84,12 @@ def _build_default_orchestrator(
     ledger = SqliteLedgerRepository(settings.db_path)
 
     if settings.hedera_network == "testnet":
+        from sentinel_desk.adapters.hedera.execution import LiveHederaDeFiExecutionAdapter
+        from sentinel_desk.adapters.hedera.hcs_anchor import LiveTestnetHcsAnchorClient
+        from sentinel_desk.adapters.hedera.mirror_node import LiveMirrorNodeClient
+        from sentinel_desk.adapters.hedera.pool_history import LiveMirrorPoolHistory
+        from sentinel_desk.adapters.hedera.saucerswap import LiveSaucerSwapOracle
+
         mirror_node: Any = LiveMirrorNodeClient(
             settings.mirror_node_url,
             max_lag_seconds=settings.mirror_node_max_lag_seconds,
@@ -183,9 +182,9 @@ def create_app(
         version=__version__,
         lifespan=lifespan,
         description=(
-            "Autonomous Hedera DeFi trading desk with x402 market intelligence, "
-            "deterministic R1-R7 risk guardrails, HITL ScheduleCreate approvals, "
-            "and HCS-14 audit trails."
+            "AI execution governance prototype with decoupled LLM reasoning, "
+            "deterministic R1-R7 authorization guardrails, two-key HITL approvals, "
+            "pre-execution revalidation, and tamper-evident audit trails."
         ),
     )
 

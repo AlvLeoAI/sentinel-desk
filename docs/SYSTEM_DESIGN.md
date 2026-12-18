@@ -5,7 +5,7 @@ Every claim below carries one of three labels, so a reader can tell evidence fro
 | Label | Meaning |
 | :--- | :--- |
 | **Verified** | Observed on Hedera Testnet or against a live service, with the transaction or measurement cited |
-| **Tested** | Covered by the offline suite (153 test cases, no network) but not exercised live |
+| **Tested** | Covered by the offline suite (156 test cases: 145 core with zero blockchain SDKs + 11 optional legacy `hedera_extra` adapter tests, no network) but not exercised live |
 | **Planned** | Not built. Listed so the gap is visible |
 
 ---
@@ -56,7 +56,7 @@ Design choices follow this order, worst first:
 | Cycle latency | 14.5–20 s end to end with Gemini 4 Neon; about 4 s of that is non-LLM reads | 9 Dry-Run cycles, local and public |
 | Heartbeat punctuality | Tick executed 0.06 s after its scheduled consensus time | [schedule `0.0.11729023`](https://hashscan.io/testnet/schedule/0.0.11729023) |
 | Cost per cycle | `0.01 HBAR` signal, Hedera fees for 2–7 transactions, one model call | Model cost is an estimate (1–2 US cents), not read from billing |
-| Offline suite | 153 cases in about 9 s, sockets blocked | CI on every push |
+| Offline suite | 156 cases total (`145` core with zero blockchain SDKs in ~8 s + `11` optional legacy `hedera_extra` tests), sockets blocked | Split CI jobs on every push |
 | Spend bounds | Tier-1 `5 HBAR`, per-trade `25 HBAR`, rolling 24h `50 HBAR`, slippage `150 bps`, impact `200 bps` | `config.py` defaults |
 
 Nothing here has been load tested. Every figure comes from one desk run by one operator.
@@ -92,7 +92,7 @@ flowchart TD
     Sched --> HCS
 ```
 
-The code is a hexagonal monolith: `domain/` (models, guardrails, ports) is pure; `adapters/` talk to Hedera, SaucerSwap, Blocky402, and Gemini; `services/` orchestrate; `api/` and `ui/` are thin. Each port has a live adapter and a fake. The pre-build spec promised a third, replay mode; it was **not built**.
+The code is a hexagonal monolith: `domain/` (models, guardrails, ports) is pure; `adapters/` talk to Hedera, SaucerSwap, Blocky402, and Gemini; `services/` orchestrate; `api/` and `ui/` are thin. Each port has a live adapter and a fake. Legacy Hedera/Web3 SDKs (`hiero-sdk-python`, `web3`) are isolated in `[project.optional-dependencies].hedera` and lazily imported only when `SENTINEL_HEDERA_NETWORK=testnet`, so the core application and tests execute without blockchain packages installed. The pre-build spec promised a third, replay mode; it was **not built**.
 
 ### 2.2 Who can do what
 
@@ -105,7 +105,7 @@ The code is a hexagonal monolith: `domain/` (models, guardrails, ports) is pure;
 | Operator (PIN) | Run live cycles, arm and stop the heartbeat | Bypass a guardrail |
 | Public visitor | Run Dry-Run cycles within a rate limit and daily budget | Spend funds or arm anything |
 
-In this deployment both keys are environment variables of the same service behind two PINs. The separation is real on-chain and thin off-chain; moving the Guardian key out of the runtime is the first roadmap item.
+In this prototype deployment both keys were environment variables of the same service behind two PINs. The separation is real on-chain and thin off-chain; in production a Guardian key belongs in a hardware wallet, Cloud KMS, or MPC signer outside the API runtime.
 
 ---
 
@@ -173,7 +173,7 @@ In this deployment both keys are environment variables of the same service behin
 - **Nothing drains `hcs_outbox`.** A queued audit message stays queued; `/health/ready` reports the count but no worker re-submits it (Planned).
 - **Cold-start spend history has a ceiling.** After a restart the rolling 24h spend is rebuilt from the audit topic by time window, paging through every message. Beyond 2,000 messages in the window the read is refused and the cycle fails with `503` rather than rule on a partial history. Heartbeat ticks share the topic, so a separate tick topic is the way to raise that ceiling (Planned).
 - **Single writer.** One instance and one SQLite file; concurrency rests on `BEGIN IMMEDIATE` reservations and an in-process `asyncio.Lock` serializing `/sign` co-sign revalidation (`R1` + live-pool `R3` + rolling 24h `R5`) — a single-instance assumption (`max-instances=1`); in a multi-instance setup, a database-level lock or an atomic transaction would be required.
-- **Two-step Tier-2 swap revert gap.** After `ScheduleSign` releases a Vault tranche to the Agent, if the downstream SaucerSwap swap reverts, funds remain on the Agent until swept back (mitigated pre-sign by live-pool `R3` re-quoting; eliminated atomically by Roadmap item #2, HIP-1215 scheduled contract calls).
+- **Two-step Tier-2 swap revert gap.** After `ScheduleSign` releases a Vault tranche to the Agent, if the downstream SaucerSwap swap reverts, funds remain on the Agent until swept back (mitigated pre-sign by live-pool `R3` re-quoting; in an on-chain production system this would require atomic scheduled contract execution, out of scope for this archived prototype).
 
 ---
 
@@ -181,13 +181,15 @@ In this deployment both keys are environment variables of the same service behin
 
 ### 5.1 Offline suite
 
-153 cases, no network, about 9 s, on every push with `ruff` and `mypy --strict` on `domain/`.
+156 cases total, no network, enforced in two split CI jobs on every push:
+- **Core CI (`verify-core`, `uv sync --locked`):** verifies `hiero_sdk_python`, `web3`, and `hedera_agent_kit` are absent, runs `ruff` and `mypy --strict` on `domain/`, and runs **145** core tests (`pytest -m "not hedera_extra"`).
+- **Optional Legacy Hedera CI (`verify-legacy-hedera`, `uv sync --locked --extra hedera`):** runs **11** legacy SDK adapter tests (`pytest -m hedera_extra`).
 
 | Level | What it covers |
 | :--- | :--- |
-| Architecture | `domain/` isolation by AST scan and by a runtime import blocker |
-| Unit | Guardrails `R1–R7` and their boundaries, signal statistics on known price paths, receipt parsing on a real swap's logs, receipt-status validation, model fallback and empty-answer diagnostics |
-| Integration | Full cycles through the orchestrator and the HTTP API with fakes, fault injection, the heartbeat state machine, and the cockpit through Streamlit's test harness |
+| Architecture | `domain/` isolation by AST scan and runtime import blocker, `pyproject.toml` core-vs-extra dependency guard, and missing-extra install-hint enforcement |
+| Unit | Guardrails `R1–R7` and their boundaries, signal statistics on known price paths, receipt parsing on a real swap's logs, receipt-status validation (`hedera_extra`), model fallback and empty-answer diagnostics |
+| Integration | Full cycles through the orchestrator and the HTTP API with fakes, fault injection, TOCTOU co-sign revalidation, the heartbeat state machine, and the cockpit through Streamlit's test harness |
 
 ### 5.2 Verified on Testnet
 
@@ -247,9 +249,9 @@ One tick ([`0.0.11729051`](https://hashscan.io/testnet/schedule/0.0.11729051)) e
 4. Failing closed is preferred to continuing: an outage stops trading.
 5. Only native Hedera services are used for scheduling. A scheduled contract call would remove the watcher, but needs a deployed contract.
 
-### 7.3 Not built, on purpose, yet
+### 7.3 Archived Scope & Non-Goals
 
-Selling, multiple pairs, PnL accounting, independent signal vendors, a replay mode for adapters, an outbox worker, prompt evaluations, and mainnet. The order they would be taken in is in the [README roadmap](../README.md#roadmap).
+Selling, multiple pairs, PnL accounting, independent signal vendors, HIP-1215 scheduled contract calls, a replay mode for adapters, an outbox worker, prompt evaluations, and mainnet were intentionally left out of v0.1. Under the 2027 portfolio direction, blockchain development is **removed from the active roadmap** (Hedera remains an optional legacy extra with historical Testnet proofs archived); see [`README.md#2027-status--portfolio-positioning`](../README.md#2027-status--portfolio-positioning) and the deferred offline alignment blueprint in [`specs/02-portfolio-alignment-2027.md`](specs/02-portfolio-alignment-2027.md).
 
 ---
 
@@ -294,3 +296,4 @@ These were found by checking the running system against its own claims. Each is 
 | Post-sign failure could drop spend from `R5` | An exception between `ScheduleSign` and final persistence left the cycle `SCHEDULED` in SQLite | Write-ahead `UNKNOWN` persisted immediately after `ScheduleSign` (and `SCHEDULE_EXECUTED` right after `execute_swap`), keeping `R5` fail-closed |
 | Unsigned HCS `SCHEDULED` entries locked `R5` for 24h | `list_merged_recent_swaps` filtered HCS messages by `verdict` without checking `state`, so expired unsigned schedules consumed the 24h cap | Filtered HCS and SQLite swap history identically to `SETTLED`, `SCHEDULE_EXECUTED`, and `UNKNOWN` |
 | Paid `x402` signal runs before SQLite reservation (`PA-05`) | `purchase_market_signal` runs before `reserve_cycle`, and `cycle_reservations` has no `claim_token` or in-flight phase | **Open** — blueprint in [`specs/02-portfolio-alignment-2027.md`](specs/02-portfolio-alignment-2027.md) (deferred to `R10`) |
+| Core runtime depended directly on Hedera/Web3 SDKs | `pyproject.toml` required `hiero-sdk-python`, `web3`, and unused `hedera-agent-kit` at base install, and live adapters imported SDKs at module load | Removed `hedera-agent-kit`, moved `hiero-sdk-python` and `web3` to `[project.optional-dependencies].hedera`, isolated live imports behind actionable `503` install hints, and split CI into Core (`145` tests) + Legacy Hedera (`11` tests) |

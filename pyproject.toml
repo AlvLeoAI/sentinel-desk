@@ -1,7 +1,7 @@
 [project]
 name = "sentinel-desk"
 version = "0.1.0"
-description = "Bounded-authority AI execution desk with decoupled LLM reasoning, deterministic integer risk guardrails, two-key treasury approval, and immutable audit trails (Hedera Testnet sandbox)."
+description = "AI execution governance prototype: bounded agent authority, deterministic integer authorization, two-key HITL approval, pre-execution revalidation, and tamper-evident audit trails."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.12,<3.13"
@@ -11,11 +11,14 @@ dependencies = [
     "pydantic>=2.10,<3",
     "pydantic-settings>=2.7,<3",
     "httpx>=0.28,<1",
-    "web3>=7.6,<8",
-    "hiero-sdk-python>=0.1.0",
-    "hedera-agent-kit>=0.1.0",
     "google-adk>=1.0,<3",
     "streamlit>=1.42,<2",
+]
+
+[project.optional-dependencies]
+hedera = [
+    "hiero-sdk-python>=0.1.0",
+    "web3>=7.6,<8",
 ]
 
 [dependency-groups]
@@ -53,5 +56,6 @@ addopts = "-ra --strict-markers"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 markers = [
+    "hedera_extra: requires optional legacy Hedera/Web3 SDKs (uv sync --extra hedera)",
     "live_testnet: executes real Hedera Testnet / Gemini calls; skipped unless SENTINEL_LIVE_TESTS=1",
 ]

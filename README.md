@@ -1,14 +1,14 @@
 # 🛡️ SentinelDesk
 
-**Bounded-authority AI execution desk — decoupled LLM strategist, deterministic integer risk guardrails, two-key treasury approval, TOCTOU co-sign revalidation, and tamper-evident audit trails (proven on Hedera Testnet).**
+**AI Execution Governance Prototype — bounded agent authority, deterministic integer authorization, two-key HITL approval, pre-execution TOCTOU revalidation, idempotent crash recovery, and tamper-evident audit trails.**
 
 [![CI](https://github.com/AlvLeoAI/sentinel-desk/actions/workflows/ci.yml/badge.svg)](https://github.com/AlvLeoAI/sentinel-desk/actions/workflows/ci.yml)
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![Google ADK](https://img.shields.io/badge/Google_ADK-Gemini_4_Neon-4285F4?logo=google&logoColor=white)
-![Offline Tests: 153](https://img.shields.io/badge/Offline_Tests-153_Passing-2ea44f)
+![Offline Tests: 145 Core + 11 Legacy](https://img.shields.io/badge/Offline_Tests-145_Core_%2B_11_Legacy-2ea44f)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green)
 
-> **Portfolio context:** Finished bounded-authority execution prototype (cloud deployment archived, `USD 0/month`; all `153` offline tests run locally with sockets blocked). Its TOCTOU, crash-recovery, and pre-execution audit findings (`PA-05`) fed directly into the rail-agnostic enterprise specification in [`Agentic-Policy-Gateway`](https://github.com/AlvLeoAI/Agentic-Policy-Gateway).
+> **2027 Portfolio Positioning:** SentinelDesk is a finished **AI Execution Governance Prototype** demonstrating bounded agent authority, deterministic authorization, human-in-the-loop approval, pre-execution revalidation, idempotency and crash recovery, tamper-evident audit trails, and hexagonal architecture. Its cloud deployment is archived (`USD 0/month`), blockchain is **removed from the active development roadmap**, and the legacy Hedera/Web3 SDKs are isolated as an optional extra (`uv sync --extra hedera`) so the core runtime and all `145` core offline tests execute with zero blockchain dependencies. Historical Hedera Testnet execution proofs remain archived below, and the system's TOCTOU and crash-recovery audit findings (`PA-05`) fed directly into the rail-agnostic enterprise control plane in [`Agentic-Policy-Gateway`](https://github.com/AlvLeoAI/Agentic-Policy-Gateway).
 
 ## Why SentinelDesk Exists
 
@@ -20,11 +20,12 @@ This is already happening:
 
 An agent that can be talked into a transfer needs limits that do not depend on what it was told. That is the control plane SentinelDesk builds.
 
-**SentinelDesk** cleanly decouples **probabilistic LLM reasoning** from **deterministic financial authority** (using Hedera Testnet as a public, zero-infrastructure settlement and audit sandbox):
-- **Read-Only LLM Strategist (Google ADK · Gemini 4 Neon / Gemini 3.6 Flash fallback):** reasons over live account balances, pool depth, and a measured volatility signal (acquired over `x402`)—and outputs *only* a typed `TradeProposal` (`tools=[]`, zero signing keys). Model dissent can only escalate to a human, never approve.
-- **Pure Deterministic Guardrail Engine (`R1–R7`):** runs strictly in exact integer base units (zero floats, AST + runtime import-isolated `domain/`) and classifies every proposal into **`APPROVED`**, **`REFER`**, or **`DECLINED`** (`DECLINED > REFER > APPROVED`).
-- **Two-Key Blast-Radius Custody & TOCTOU Co-Sign Revalidation:** The Agent hot sub-account ([`0.0.6884662`](https://hashscan.io/testnet/account/0.0.6884662)) is capped at a **`6.00 HBAR` Tier-1 float** (`5.00 HBAR` auto cap + `1.00 HBAR` gas reserve), while treasury capital (`1,000+ HBAR`) sits in an isolated **Guardian Vault** ([`0.0.11718200`](https://hashscan.io/testnet/account/0.0.11718200)). Larger or volatile trades require a second-key `ScheduleSign` release, and `/sign` revalidates `R1`, live-pool `R3` (impact + `min_out` drift), and 24h `R5` under lock with write-ahead `UNKNOWN` persistence before funds move.
-- **Tamper-Evident Public Audit Trail:** Every verdict, `primary_rule`, pinned `mandate_hash`, payment, swap hash, and approval schedule is anchored onto an append-only public topic (HCS-14 on Hedera Testnet) and hydrated on cold start so rolling `24h` velocity limits survive container restarts.
+**SentinelDesk** cleanly decouples **probabilistic LLM reasoning** from **deterministic execution authority**—originally exercised on Hedera Testnet as a public, zero-infrastructure settlement and audit sandbox, with the core governance architecture designed to transfer directly to enterprise AI systems, financial services, and customer operations:
+- **Bounded Agent Authority (Read-Only LLM Strategist · Google ADK):** reasons over live account balances, liquidity depth, and a measured market volatility signal—and outputs *only* a typed `TradeProposal` (`tools=[]`, zero signing keys). Model dissent can only escalate to a human, never approve.
+- **Deterministic Authorization (`R1–R7`):** runs strictly in exact integer base units (zero floats, AST + runtime import-isolated `domain/`) and classifies every proposal into **`APPROVED`**, **`REFER`**, or **`DECLINED`** (`DECLINED > REFER > APPROVED`).
+- **Human-in-the-Loop Approval & Pre-Execution Revalidation:** The Agent hot sub-account ([`0.0.6884662`](https://hashscan.io/testnet/account/0.0.6884662)) is capped at a **`6.00 HBAR` Tier-1 float** (`5.00 HBAR` auto cap + `1.00 HBAR` gas reserve), while treasury capital (`1,000+ HBAR`) sits in an isolated **Guardian Vault** ([`0.0.11718200`](https://hashscan.io/testnet/account/0.0.11718200)). Larger or volatile trades require a second-key approval release, and `/sign` revalidates `R1`, live-pool `R3` (impact + `min_out` drift), and 24h `R5` under lock before funds move.
+- **Idempotency, Crash Recovery & Tamper-Evident Audit Trails:** Cycles use idempotency keys, write-ahead `UNKNOWN` persistence post-sign (never auto-retrying uncertain execution), and append-only public audit logging (`mandate_hash`, `primary_rule`, trigger ID) hydrated on cold start so rolling `24h` velocity limits survive container restarts.
+- **Hexagonal Architecture (Optional Legacy Blockchain Extra):** Core dependencies contain zero blockchain SDKs (`fastapi`, `uvicorn`, `pydantic`, `pydantic-settings`, `httpx`, `google-adk`, `streamlit`). Legacy `hiero-sdk-python` and `web3` adapters live behind `[project.optional-dependencies].hedera` and are verified in a separate CI job.
 
 ---
 
@@ -38,7 +39,7 @@ The working hypotheses behind this are in the [lean canvas](docs/lean-canvas.md)
 
 ---
 
-## Verified Sandbox Execution Proofs (Hedera Testnet · HashScan)
+## Historical Sandbox Execution Proofs (Archived Hedera Testnet · HashScan)
 
 | Milestone | On-Chain Artifact | HashScan Verification |
 | :--- | :--- | :--- |
@@ -155,30 +156,36 @@ The paid `/x402/signal` endpoint does not assert a regime; it measures one. For 
 
 ## Quick Start
 
-### 1. Run Offline Tests & Lint (Zero Keys, Sockets Blocked)
+### 1. Run Core Offline Tests & Lint (Zero Blockchain SDKs, Zero Keys, Sockets Blocked)
 ```bash
 uv sync --locked
 uv run ruff check src/ tests/ ui/ scripts/
 uv run mypy
-uv run pytest -v
+uv run pytest -v -m "not hedera_extra"
 ```
 
-### 2. Run Locally (Mock Mode or Live Hedera Testnet)
+### 2. Optional: Verify Legacy Hedera Integration Adapter Tests
+```bash
+uv sync --locked --extra hedera
+uv run pytest -v -m hedera_extra
+```
+
+### 3. Run Locally (Offline Mock Desk — No Blockchain Packages Required)
 ```bash
 cp .env.example .env
-# Optional: set SENTINEL_HEDERA_NETWORK=testnet, SENTINEL_LLM_MODE=live,
-# your Hedera Testnet ECDSA key, and GEMINI_API_KEY, then run:
-# uv run python scripts/bootstrap_testnet.py
+# Default .env runs in offline mock mode (zero blockchain SDKs or API keys needed).
+# Legacy Hedera Testnet mode is optional and requires `uv sync --locked --extra hedera`
+# plus Testnet credentials before setting SENTINEL_HEDERA_NETWORK=testnet.
 
-# Terminal 1 — FastAPI API + Blocky402 /x402/signal
+# Terminal 1 — FastAPI Control Plane + Local /x402/signal
 uv run uvicorn sentinel_desk.api.main:app --port 8000
 
 # Terminal 2 — Streamlit Cockpit (http://127.0.0.1:8501)
 uv run streamlit run ui/cockpit.py
 ```
 
-### 3. Deploy Publicly on Google Cloud Run
-See [`DEPLOYMENT.md`](DEPLOYMENT.md) for the non-root two-service Cloud Run setup (`sentinel-desk-api` + zero-secret `sentinel-desk-ui`).
+### 4. Container Reference (Google Cloud Run)
+See [`DEPLOYMENT.md`](DEPLOYMENT.md) for the archived non-root two-service Cloud Run reference (`sentinel-desk-api` + zero-secret `sentinel-desk-ui`).
 
 ---
 
@@ -199,21 +206,19 @@ The counts are transactions the desk and its Guardian submit; Hedera records eac
 
 ---
 
-## Roadmap
+## 2027 Status & Portfolio Positioning
 
-In order, each item closes a boundary documented above:
+SentinelDesk is preserved as a finished **AI Execution Governance Prototype**; **blockchain and Hedera features have been removed from the active development roadmap**:
 
-1. **Guardian key out of the API runtime.** A hardware wallet, Cloud KMS, or MPC signer, so a compromise of the service cannot sign Guardian approvals.
-2. **Schedule the trade, not only its funding.** Use HIP-1215 scheduled contract calls so the Guardian's signature releases the swap itself.
-3. **Heartbeat without a watcher.** Move the tick to a Hedera Schedule Service system-contract call that re-schedules itself.
-4. **Two-sided mandates.** `SAUCE → HBAR` exits and rebalancing, with realized PnL in the audit record.
-5. **Independent signals.** Buy from third-party x402 endpoints, and sell the measured pool signal to other agents.
-6. **Mainnet, after an external review** of the guardrails and key handling, starting with one pair and small caps.
+- **Optional legacy rail only:** `hiero-sdk-python` and `web3` are isolated under `[project.optional-dependencies].hedera`, unused `hedera-agent-kit` has been removed, and CI verifies the core offline suite (`145` tests) without any blockchain packages installed alongside a separate optional legacy job (`11` tests).
+- **No new blockchain work or rail rewrites:** No mainnet rollout, HIP-1215 contracts, new DEX pairs, or replacement settlement providers are planned here. Historical Testnet HashScan transactions above remain intact as verifiable prototype evidence.
+- **Enterprise carryover:** The governance primitives proven here—bounded agent authority, deterministic `R1–R7` authorization, two-key HITL approval, pre-execution TOCTOU revalidation, write-ahead `UNKNOWN` recovery, tamper-evident audit trails, and hexagonal isolation—carry directly into enterprise AI systems, financial services, and customer operations via [`Agentic-Policy-Gateway`](https://github.com/AlvLeoAI/Agentic-Policy-Gateway).
+- **Deferred offline alignment blueprint (`R10`):** A design-only specification for closing the remaining pre-reservation and outbox-reconciliation gaps (`PA-05`, offline replay evals, guard mutation tests) is documented in [`docs/specs/02-portfolio-alignment-2027.md`](docs/specs/02-portfolio-alignment-2027.md) and deferred to Q4 2027.
 
 ---
 
 ## Transparency, Specs & AI Disclosure
-- System Design, as built (invariants, evidence, portfolio crosswalk, open gaps): [`docs/SYSTEM_DESIGN.md`](docs/SYSTEM_DESIGN.md) · one-page [`PROJECT_WORKSHEET.md`](docs/PROJECT_WORKSHEET.md)
+- System Design, as built (invariants, evidence, portfolio crosswalk, open gaps): [`docs/SYSTEM_DESIGN.md`](docs/SYSTEM_DESIGN.md) · one-page [`docs/PROJECT_WORKSHEET.md`](docs/PROJECT_WORKSHEET.md)
 - 2027 Portfolio Architecture & Contract Alignment Spec (`PA-05` / `R10`, design-only): [`docs/specs/02-portfolio-alignment-2027.md`](docs/specs/02-portfolio-alignment-2027.md)
 - Original pre-build spec: [`docs/specs/01-architecture.md`](docs/specs/01-architecture.md)
 - Versioned Strategist Prompt: [`src/sentinel_desk/agent/prompts/defi_strategist.v2.md`](src/sentinel_desk/agent/prompts/defi_strategist.v2.md) (previous: [`v1`](src/sentinel_desk/agent/prompts/defi_strategist.v1.md))

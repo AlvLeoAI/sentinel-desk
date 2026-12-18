@@ -5,7 +5,7 @@
 
 ## Project
 
-**SentinelDesk** — a bounded-authority AI execution desk where a model proposes trades, deterministic code decides whether they may run, and a second key approves anything large (proven on Hedera Testnet). Python 3.12, FastAPI, Pydantic v2, Google ADK with Gemini 4 Neon, SQLite, Hedera Testnet sandbox (HCS, Schedule Service, Mirror Node), SaucerSwap V1, x402 via Blocky402, Cloud Run.
+**SentinelDesk** — an **AI Execution Governance Prototype** demonstrating bounded agent authority, deterministic authorization, human-in-the-loop approval, pre-execution TOCTOU revalidation, idempotency and crash recovery, tamper-evident audit trails, and hexagonal architecture. Python 3.12, FastAPI, Pydantic v2, Google ADK with Gemini 4 Neon, SQLite, Streamlit; optional legacy Hedera Testnet sandbox extra (`hiero-sdk-python`, `web3` via `--extra hedera`).
 
 ## Core Problem
 
@@ -28,7 +28,7 @@ An agent that trades needs a signing key, and a model that holds a key can be ar
 ## Architecture (Layer 2)
 
 - **Entry points:** the cockpit and `POST /api/v1/cycles/run`; a heartbeat tick scheduled on Hedera; `POST /api/v1/schedules/{id}/sign` for the Guardian; `POST /x402/signal` for the paid signal.
-- **Pattern:** hexagonal monolith. `domain/` is pure and provably isolated from network, database, model, and clock.
+- **Pattern:** hexagonal monolith. `domain/` is pure and provably isolated from network, database, model, and clock; legacy Hedera/Web3 SDKs live strictly in `[project.optional-dependencies].hedera`.
 - **Authority:** model proposes, guardrails rule, agent key spends within a float, Guardian key releases Vault funds, operator PIN arms live paths.
 
 ## Agent Loop (Layer 3)
@@ -45,8 +45,8 @@ An agent that trades needs a signing key, and a model that holds a key can be ar
 
 ## Testing and Evidence (Layer 5)
 
-- 153 offline cases on every push, with sockets blocked, plus lint and strict typing on the domain core.
-- Verified on Testnet: an autonomous swap, a Guardian-approved swap, a guardrail block, a heartbeat tick firing a live cycle, and an operator stop deleting a pending tick.
+- 156 offline cases in split CI on every push (`145` core tests with zero blockchain SDKs installed + `11` optional legacy `hedera_extra` adapter tests), with sockets blocked, plus `ruff` and strict `mypy` on the domain core.
+- Historical Testnet evidence archived: an autonomous swap, a Guardian-approved swap, a guardrail block, a heartbeat tick firing a live cycle, and an operator stop deleting a pending tick.
 
 ## Security and Operations (Layer 6)
 
@@ -66,4 +66,4 @@ An agent that trades needs a signing key, and a model that holds a key can be ar
 
 ## Scale and Roadmap (Layer 7)
 
-The first limits are model latency (15–20 s a cycle) and single-instance storage. Under the 2027 portfolio roadmap (`Portfolio D-01`), `sentinel-desk` stays cleanly archived as a `SPECIALIZE` domain proof while its audit findings feed the rail-agnostic enterprise specification in [`Agentic-Policy-Gateway`](https://github.com/AlvLeoAI/Agentic-Policy-Gateway); the offline `PA-05` / `R10` alignment blueprint is recorded in [`specs/02-portfolio-alignment-2027.md`](specs/02-portfolio-alignment-2027.md).
+The first limits are model latency (15–20 s a cycle) and single-instance storage. Under the 2027 portfolio roadmap (`Portfolio D-01`), blockchain is removed from active development, `sentinel-desk` stays cleanly archived as an **AI Execution Governance Prototype** (with Hedera isolated as an optional legacy extra), and its audit findings feed the rail-agnostic enterprise control plane in [`Agentic-Policy-Gateway`](https://github.com/AlvLeoAI/Agentic-Policy-Gateway); the deferred offline `PA-05` / `R10` blueprint is recorded in [`specs/02-portfolio-alignment-2027.md`](specs/02-portfolio-alignment-2027.md).

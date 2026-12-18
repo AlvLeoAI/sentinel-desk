@@ -11,16 +11,8 @@ import asyncio
 from datetime import UTC, datetime
 
 import httpx
-from hiero_sdk_python import (
-    AccountId,
-    ScheduleCreateTransaction,
-    ScheduleDeleteTransaction,
-    ScheduleId,
-    TopicId,
-    TopicMessageSubmitTransaction,
-)
-from hiero_sdk_python.timestamp import Timestamp
 
+from sentinel_desk.adapters.hedera._optional import require_hedera_extra
 from sentinel_desk.adapters.hedera.hcs_anchor import (
     build_testnet_client,
     parse_hedera_private_key,
@@ -29,6 +21,28 @@ from sentinel_desk.adapters.hedera.receipts import require_success
 from sentinel_desk.domain.errors import InfrastructureUnavailableError
 from sentinel_desk.domain.models import HederaEntityId, canonical_json
 from sentinel_desk.domain.ports import ClockPort, HeartbeatTick, HeartbeatTickStatus
+
+try:
+    from hiero_sdk_python import (
+        AccountId,
+        ScheduleCreateTransaction,
+        ScheduleDeleteTransaction,
+        ScheduleId,
+        TopicId,
+        TopicMessageSubmitTransaction,
+    )
+    from hiero_sdk_python.timestamp import Timestamp
+
+    _HEDERA_SDK_AVAILABLE = True
+except ImportError:  # pragma: no cover - optional legacy hedera extra
+    AccountId = None  # type: ignore[assignment]
+    ScheduleCreateTransaction = None  # type: ignore[assignment]
+    ScheduleDeleteTransaction = None  # type: ignore[assignment]
+    ScheduleId = None  # type: ignore[assignment]
+    TopicId = None  # type: ignore[assignment]
+    TopicMessageSubmitTransaction = None  # type: ignore[assignment]
+    Timestamp = None  # type: ignore[assignment]
+    _HEDERA_SDK_AVAILABLE = False
 
 TICK_PROTOCOL = "sentinel-desk-tick-v1"
 TICK_MEMO_PREFIX = "SentinelDesk TICK "
@@ -87,6 +101,7 @@ class LiveHederaHeartbeatScheduler:
         execute_at: datetime,
         now_utc: datetime,
     ) -> HeartbeatTick:
+        require_hedera_extra("LiveHederaHeartbeatScheduler", available=_HEDERA_SDK_AVAILABLE)
         client = build_testnet_client(self.agent_account_id, self.agent_private_key)
         try:
             agent_key = parse_hedera_private_key(self.agent_private_key)
@@ -147,6 +162,7 @@ class LiveHederaHeartbeatScheduler:
             ) from exc
 
     def _cancel_sync(self, schedule_id: HederaEntityId) -> None:
+        require_hedera_extra("LiveHederaHeartbeatScheduler", available=_HEDERA_SDK_AVAILABLE)
         client = build_testnet_client(self.agent_account_id, self.agent_private_key)
         try:
             receipt = ScheduleDeleteTransaction(

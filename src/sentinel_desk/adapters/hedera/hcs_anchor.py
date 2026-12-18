@@ -5,22 +5,34 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from hiero_sdk_python import (
-    AccountId,
-    Client,
-    PrivateKey,
-    TopicId,
-    TopicMessageSubmitTransaction,
-)
-
+from sentinel_desk.adapters.hedera._optional import require_hedera_extra
 from sentinel_desk.adapters.hedera.receipts import require_success
 from sentinel_desk.domain.errors import NetworkGuardError
 from sentinel_desk.domain.models import HederaEntityId, Identifier, canonical_json, sha256_digest
 from sentinel_desk.domain.ports import HcsAnchorResult, HcsIdentityManifest
 
+try:
+    from hiero_sdk_python import (
+        AccountId,
+        Client,
+        PrivateKey,
+        TopicId,
+        TopicMessageSubmitTransaction,
+    )
 
-def parse_hedera_private_key(raw_key: str) -> PrivateKey:
+    _HEDERA_SDK_AVAILABLE = True
+except ImportError:  # pragma: no cover - optional legacy hedera extra
+    AccountId = None  # type: ignore[assignment]
+    Client = None  # type: ignore[assignment]
+    PrivateKey = None  # type: ignore[assignment]
+    TopicId = None  # type: ignore[assignment]
+    TopicMessageSubmitTransaction = None  # type: ignore[assignment]
+    _HEDERA_SDK_AVAILABLE = False
+
+
+def parse_hedera_private_key(raw_key: str) -> Any:
     """Parse hex ECDSA (0x...) or DER-encoded Hedera private keys cleanly."""
+    require_hedera_extra("Hedera private key parsing", available=_HEDERA_SDK_AVAILABLE)
     cleaned = raw_key.strip()
     if cleaned.startswith("0x") or cleaned.startswith("0X"):
         cleaned = cleaned[2:]
@@ -29,8 +41,9 @@ def parse_hedera_private_key(raw_key: str) -> PrivateKey:
     return PrivateKey.from_string(cleaned)
 
 
-def build_testnet_client(account_id: str, private_key: str) -> Client:
+def build_testnet_client(account_id: str, private_key: str) -> Any:
     """Create a configured Hedera Testnet hiero-sdk-python Client."""
+    require_hedera_extra("Hedera Testnet SDK client", available=_HEDERA_SDK_AVAILABLE)
     client = Client.for_testnet()
     client.set_operator(
         AccountId.from_string(account_id),
@@ -59,6 +72,7 @@ class LiveTestnetHcsAnchorClient:
             raise NetworkGuardError(
                 f"LiveTestnetHcsAnchorClient refuses network='{network}'; testnet only."
             )
+        require_hedera_extra("LiveTestnetHcsAnchorClient", available=_HEDERA_SDK_AVAILABLE)
         self.topic_id = topic_id
         self.operator_account_id = operator_account_id
         self.operator_private_key = operator_private_key
